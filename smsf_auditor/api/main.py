@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import models
+from ..ai.guardrails import approved_rules
 from ..ai.llm import get_llm
 from ..compliance.rules import RULES
 from ..config import get_settings
@@ -22,7 +23,7 @@ from ..db import get_db, init_db
 from ..documents import ingest as ingest_mod
 from ..documents.classify import DOC_TYPES
 from ..documents.extract import ocr_available
-from ..findings.engine import run_audit
+from ..findings.engine import explain_one, run_audit
 from ..findings.summary import audit_summary
 from ..rag.knowledge import get_kb
 from . import schemas as s
@@ -68,9 +69,13 @@ def _guard_signed(audit: models.Audit) -> None:
 @app.get("/health")
 def health():
     st = get_settings()
-    llm = get_llm("synthetic")
+    llm, client_llm = get_llm("synthetic"), get_llm("client")
+    rules = approved_rules()
     return {"status": "ok", "llm_provider": llm.name, "llm_available": llm.available,
-            "llm_approved_for_client_data": st.llm_approved_for_client_data,
+            "llm_for_client_data": client_llm.name, "llm_concurrency": st.llm_concurrency,
+            "explain_on_run": st.explain_on_run,
+            "approved_rules": {"status": rules.status, "version": rules.version, "reviewed_by": rules.reviewed_by,
+                               "reviewed_on": rules.reviewed_on, "in_prompts": rules.in_prompts},
             "ocr_available": ocr_available(), "rag_backend": st.rag_backend,
             "knowledge_passages": len(get_kb().passages)}
 
@@ -197,7 +202,7 @@ def correct_financials(audit_id: int, body: s.FinancialsPatch, db: Session = Dep
 
 
 @app.post("/audits/{audit_id}/run")
-def run_tests(audit_id: int, explain: bool = True, db: Session = Depends(get_db), who: str = Depends(actor)):
+def run_tests(audit_id: int, explain: bool | None = None, db: Session = Depends(get_db), who: str = Depends(actor)):
     audit = _audit(db, audit_id)
     _guard_signed(audit)
     return run_audit(db, audit, actor=who, explain=explain)
@@ -238,6 +243,16 @@ def review_finding(finding_id: int, body: s.FindingReview, db: Session = Depends
                notes=body.auditor_notes)
     db.commit()
     return f
+
+
+@app.post("/findings/{finding_id}/explain", response_model=s.FindingOut)
+def explain(finding_id: int, db: Session = Depends(get_db), who: str = Depends(actor)):
+    """Ask the model for (a fresh) explanation of one finding."""
+    f = db.get(models.Finding, finding_id)
+    if not f:
+        raise HTTPException(404, "Finding not found")
+    _guard_signed(f.audit)
+    return explain_one(db, f, actor=who)
 
 
 @app.get("/audits/{audit_id}/transactions", response_model=list[s.TransactionOut])

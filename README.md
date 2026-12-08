@@ -46,8 +46,27 @@ python -m pytest -q
 ```
 
 No API key is needed. With `LLM_PROVIDER=offline` (the default), findings are explained
-from templates. Set `LLM_PROVIDER=gemini` or `groq` and a key in `.env` to turn on
-LLM extraction and explanations (see `.env.example`).
+from templates. Set `LLM_PROVIDER=ollama` to use a local model (see `.env.example`).
+
+### On an Apple Silicon Mac (local AI, on demand)
+
+The Mac runs everything only while you use it: Postgres, a local
+[Ollama](https://github.com/ollama/ollama) model, the API and the UI. Full steps are in
+[docs/MAC_SETUP.md](docs/MAC_SETUP.md).
+
+```bash
+scripts/mac/setup.sh
+```
+
+```bash
+scripts/mac/start.sh
+```
+
+```bash
+scripts/mac/stop.sh
+```
+
+`stop.sh` backs up the database and documents before shutting down.
 
 ## What it does: the six modules
 
@@ -95,15 +114,23 @@ clean items produce no false positives.
 | Layer | Used for | Never used for |
 |---|---|---|
 | **Python (deterministic)** | All calculations, reconciliations, thresholds, rule outcomes, severity, ACR screening | — |
-| **LLM** (Gemini / Groq / offline) | Classifying ambiguous documents; extracting fields from layouts the parsers don't know; explaining findings in plain English | Deciding outcomes, severity or opinions |
+| **LLM** (local Ollama model; Gemini / Groq for synthetic funds only; offline) | Classifying ambiguous documents; extracting fields from layouts the parsers don't know; explaining findings in plain English | Deciding outcomes, severity or opinions |
 | **RAG** | Attaching the provision a rule tested, plus the ATO guidance linked to it; free-text search | Deciding what the law is (the auditor reads the source) |
 
 Guardrails:
 * The system prompt forbids conclusions. A post-filter (`ai/guardrails.py`) removes any
   sentence that reads as an opinion ("the fund is compliant", "unqualified opinion", ...).
 * LLM-extracted documents are marked `parse_method=llm` and the UI asks for figures to be checked.
-* Funds are tagged `synthetic` or `client`. **Client document text is never sent to an
-  external LLM** unless `LLM_APPROVED_FOR_CLIENT_DATA=true`.
+* Funds are tagged `synthetic` or `client`. **Client document text only ever reaches a
+  local model**: Ollama at a loopback, private or Tailscale address. Cloud providers are
+  replaced by the offline templates for client funds, whatever the configuration says.
+* Firm rules for the AI, reviewed by the registered SMSF auditor, live in
+  `knowledge/firm/approved_rules.md`. They are added to every AI prompt once its
+  `status` is `approved`; `GET /health` shows the version in use. The code guardrails
+  above still apply, because a model can ignore a prompt.
+* Explanations are generated once per finding and kept until the finding changes. With
+  `EXPLAIN_ON_RUN=false`, a run uses templates and the model explains a finding when the
+  auditor asks (`POST /findings/{id}/explain`, or **Explain with AI** in the UI).
 * Citations are deterministic: the tested provision, plus guidance explicitly linked to it
   (`related:` in `knowledge/*.md`). Keyword search is used only when no provision matches.
   This is because keyword search over a finding's wording surfaced plausible-looking but
@@ -152,7 +179,7 @@ This is an MVP built and tested on synthetic data. Before any real records:
 - [ ] Authentication (OIDC/SSO) and role-based access. Today the `X-User` header only *names* the actor.
 - [ ] Encryption at rest for uploads and database; TLS everywhere.
 - [ ] A privacy impact assessment (Privacy Act 1988, APPs); data retention matching s35AE/s103 periods.
-- [ ] An LLM agreement with no training on inputs, and a residency decision; then `LLM_APPROVED_FOR_CLIENT_DATA`.
+- [x] Local-only AI for client data (Ollama on the Mac).
 - [ ] Alembic migrations, backups, monitoring.
 - [ ] A qualified SMSF auditor to review every rule and threshold against current law and GS 009.
 - [ ] Testing on real document layouts. The deterministic parsers are tuned to common layouts; real bank and broker statements vary widely.
@@ -167,14 +194,17 @@ smsf_auditor/
   compliance/     reference.py (thresholds), rules.py (Part B), acr.py (screening)
   anomaly/        detect.py
   findings/       engine.py (run tests, findings, citations, explanations), summary.py
-  ai/             llm.py (Gemini/Groq/offline), tasks.py, guardrails.py
+  ai/             llm.py (Ollama/Gemini/Groq/offline), tasks.py, guardrails.py (+ approved firm rules)
   rag/            knowledge.py (BM25 + optional Chroma)
   workpapers/     generator.py
   reporting/      pdf.py
   synthetic/      generator.py (fictional fund + PDFs with planted issues)
 knowledge/        retrieval summaries of SISA, SISR, standards, ATO guidance
+  firm/           approved_rules.md: the auditor-reviewed rules added to AI prompts
+scripts/mac/      setup, start, stop, backup, restore for an Apple Silicon Mac
+scripts/          benchmark_llm.py: compare local models on the synthetic fund
 ui/               Streamlit app
-tests/            30 tests, including end-to-end and a fake-LLM path
+tests/            47 tests, including end-to-end, fake-LLM and local-only paths
 ```
 
 ## Suggested next phases

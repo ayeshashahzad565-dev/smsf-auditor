@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import logging
 
-from .guardrails import SYSTEM_PROMPT, screen
+from .guardrails import screen, system_prompt
 from .llm import LLMClient, LLMError, parse_json
 
 logger = logging.getLogger(__name__)
@@ -41,7 +41,7 @@ def classify_document(llm: LLMClient, text: str, doc_types: list[str]) -> str | 
     prompt = (f"Classify this document from an SMSF audit file as exactly one of: {', '.join(doc_types)}.\n"
               f'Reply as JSON: {{"doc_type": "..."}}\n\nDocument (start):\n{text[:4000]}')
     try:
-        return parse_json(llm.complete(prompt, system=SYSTEM_PROMPT, json_mode=True)).get("doc_type")
+        return parse_json(llm.complete(prompt, system=system_prompt(), json_mode=True)).get("doc_type")
     except (LLMError, ValueError) as exc:
         logger.info("LLM classification unavailable: %s", exc)
         return None
@@ -60,7 +60,7 @@ def extract_structured(llm: LLMClient, doc_type: str, text: str) -> dict | None:
         f"{text[:MAX_DOC_CHARS]}"
     )
     try:
-        return parse_json(llm.complete(prompt, system=SYSTEM_PROMPT, json_mode=True))
+        return parse_json(llm.complete(prompt, system=system_prompt(), json_mode=True))
     except (LLMError, ValueError) as exc:
         logger.info("LLM extraction unavailable: %s", exc)
         return None
@@ -77,7 +77,7 @@ def explain_finding(llm: LLMClient, finding: dict, sources: list[dict]) -> tuple
             f"Finding: {json.dumps(finding, default=str)}\n\nSources:\n{src}"
         )
         try:
-            text, _ = screen(llm.complete(prompt, system=SYSTEM_PROMPT))
+            text, _ = screen(llm.complete(prompt, system=system_prompt()))
             if text:
                 return text, llm.name
         except LLMError as exc:

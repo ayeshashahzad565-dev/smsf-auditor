@@ -7,6 +7,11 @@ notice that the conclusion is the approved auditor's to form.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+from ..config import get_settings
 
 SYSTEM_PROMPT = (
     "You assist an ASIC-registered approved SMSF auditor in Australia. You explain "
@@ -18,6 +23,60 @@ SYSTEM_PROMPT = (
     "not in them, say it was not provided. (3) Cite sources by their reference in square "
     "brackets, e.g. [SISA s66]. (4) Be concise and factual. Use Australian English."
 )
+
+
+
+@dataclass(frozen=True)
+class ApprovedRules:
+    """The firm's rules for AI assistance, reviewed by the registered SMSF auditor."""
+
+    status: str = "missing"
+    version: str | None = None
+    reviewed_by: str | None = None
+    reviewed_on: str | None = None
+    text: str = ""
+
+    @property
+    def in_prompts(self) -> bool:
+        return self.status == "approved" and bool(self.text)
+
+
+def approved_rules_path() -> Path:
+    return get_settings().knowledge_dir / "firm" / "approved_rules.md"
+
+
+@lru_cache(maxsize=4)
+def _load_rules(path: str, mtime_ns: int, size: int) -> ApprovedRules:
+    raw = Path(path).read_text(encoding="utf-8")
+    meta: dict[str, str] = {}
+    body = raw
+    m = re.match(r"^---\s*\n(.*?)\n---\s*\n", raw, re.S)
+    if m:
+        for line in m.group(1).splitlines():
+            key, _, value = line.partition(":")
+            meta[key.strip().lower()] = value.strip()
+        body = raw[m.end():]
+    return ApprovedRules(status=meta.get("status", "draft").lower(), version=meta.get("version") or None,
+                         reviewed_by=meta.get("reviewed_by") or None, reviewed_on=meta.get("reviewed_on") or None,
+                         text=body.strip())
+
+
+def approved_rules() -> ApprovedRules:
+    path = approved_rules_path()
+    if not path.exists():
+        return ApprovedRules()
+    st = path.stat()
+    return _load_rules(str(path), st.st_mtime_ns, st.st_size)
+
+
+def system_prompt() -> str:
+    """The base prompt, plus the auditor-approved firm rules once they are approved."""
+    rules = approved_rules()
+    if not rules.in_prompts:
+        return SYSTEM_PROMPT
+    return (f"{SYSTEM_PROMPT}\n\nFirm rules approved by the reviewing SMSF auditor "
+            f"(version {rules.version or 'unversioned'}). Follow them:\n\n{rules.text}")
+
 
 OPINION_PATTERNS = [
     r"\b(the )?fund (is|was|remains) (fully )?compliant\b",

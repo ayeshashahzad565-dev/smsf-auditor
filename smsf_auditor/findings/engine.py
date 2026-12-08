@@ -7,21 +7,54 @@ inactive rather than deleted.
 from __future__ import annotations
 
 import datetime as dt
+from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy.orm import Session
 
 from .. import models
 from ..ai.llm import get_llm
-from ..ai.tasks import explain_finding
+from ..ai.tasks import explain_finding, template_explanation
 from ..anomaly import detect
 from ..checks import Check, build_context
 from ..compliance import acr, rules
+from ..config import get_settings
 from ..documents.ingest import link_valuations
 from ..financial import reconcile
 from ..rag.knowledge import get_kb
 
 
-def run_audit(db: Session, audit: models.Audit, actor: str = "user", explain: bool = True) -> dict:
+def _payload(f: models.Finding) -> dict:
+    return {"title": f.title, "provisions": f.provisions, "description": f.description, "amount": f.amount,
+            "kind": f.kind, "next_steps": f.suggested_procedures}
+
+
+def explain_findings(llm, findings: list[models.Finding]) -> None:
+    """Explain findings with the model, several requests at a time (``LLM_CONCURRENCY``)."""
+    if not findings:
+        return
+    workers = max(1, get_settings().llm_concurrency)
+    jobs = [(_payload(f), f.citations or []) for f in findings]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(lambda job: explain_finding(llm, *job), jobs))
+    for f, (text, provider) in zip(findings, results):
+        f.ai_explanation, f.ai_provider = text, provider
+
+
+def explain_one(db: Session, finding: models.Finding, actor: str = "user") -> models.Finding:
+    """(Re)generate one finding's explanation on request, e.g. when the auditor opens it."""
+    llm = get_llm(finding.audit.fund.data_classification)
+    explain_findings(llm, [finding])
+    models.log(db, finding.audit_id, actor, "finding.explained", finding_id=finding.id, llm=finding.ai_provider)
+    db.commit()
+    return finding
+
+
+def run_audit(db: Session, audit: models.Audit, actor: str = "user", explain: bool | None = None) -> dict:
+    """Run every test. ``explain`` (default ``EXPLAIN_ON_RUN``) asks the model to explain new or
+    changed findings; otherwise they get a template explanation and the model is asked when a
+    finding is opened. Unchanged findings keep their stored explanation either way."""
+    if explain is None:
+        explain = get_settings().explain_on_run
     link_valuations(db, audit)
     db.flush()
     db.refresh(audit)
@@ -39,6 +72,7 @@ def run_audit(db: Session, audit: models.Audit, actor: str = "user", explain: bo
     llm = get_llm(audit.fund.data_classification) if explain else None
     raised = set()
     new_count = 0
+    to_explain: list[models.Finding] = []
     # An anomaly about a transaction already raised by a compliance rule adds nothing new.
     compliance_keys = {c.key for c in checks if c.module == "compliance" and c.raises_finding and c.key}
     to_raise = [c for c in checks if c.raises_finding
@@ -59,10 +93,12 @@ def run_audit(db: Session, audit: models.Audit, actor: str = "user", explain: bo
         f.suggested_procedures = c.next_steps or None
         if changed or not f.citations:
             f.citations = kb.citations_for(c.provisions, f"{c.title} {c.summary}", k=3)
-        if explain and (changed or not f.ai_explanation):
-            payload = {"title": c.title, "provisions": c.provisions, "description": c.summary, "amount": c.amount,
-                       "kind": f.kind, "next_steps": c.next_steps}
-            f.ai_explanation, f.ai_provider = explain_finding(llm, payload, f.citations)
+        if changed or not f.ai_explanation:
+            if explain:
+                to_explain.append(f)
+            else:
+                f.ai_explanation, f.ai_provider = template_explanation(_payload(f), f.citations or []), "template"
+    explain_findings(llm, to_explain)
     for fp, f in existing.items():
         if fp not in raised:
             f.active = False

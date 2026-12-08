@@ -13,13 +13,13 @@ def test_guardrails_remove_opinions():
     assert REPLACEMENT in out and "may wish to obtain" in out
 
 
-def test_client_data_never_goes_to_external_llm(monkeypatch):
+def test_client_data_never_goes_to_a_cloud_llm(monkeypatch):
     s = get_settings()
-    monkeypatch.setattr(s, "llm_provider", "groq")
-    monkeypatch.setattr(s, "groq_api_key", "test-key")
-    monkeypatch.setattr(s, "llm_approved_for_client_data", False)
-    assert isinstance(get_llm("client"), OfflineClient)
-    assert get_llm("synthetic").name.startswith("groq")
+    for provider, key in (("groq", "groq_api_key"), ("gemini", "gemini_api_key")):
+        monkeypatch.setattr(s, "llm_provider", provider)
+        monkeypatch.setattr(s, key, "test-key")
+        assert isinstance(get_llm("client"), OfflineClient)
+        assert get_llm("synthetic").name.startswith(provider)
 
 
 def test_citations_lead_with_tested_provision():

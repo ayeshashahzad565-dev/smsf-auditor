@@ -269,8 +269,8 @@ def page_engagements():
                 st.subheader(f["name"])
                 st.markdown(f"**Data classification:** {chip(f['data_classification'], STATUS['warning'] if f['data_classification'] == 'client' else SERIES_BLUE)}",
                             unsafe_allow_html=True)
-                st.caption("Text from 'client' funds is never sent to an external LLM unless that is approved in "
-                           "configuration.")
+                st.caption("Text from 'client' funds is only ever read by a local model (Ollama on this "
+                           "machine or the private network), never a cloud AI.")
                 st.write(f"ABN {f['abn'] or '-'} · Trustee type: {f['trustee_type']} "
                          f"{('(' + f['corporate_trustee_name'] + ')') if f['corporate_trustee_name'] else ''} · "
                          f"Established {f['establishment_date'] or '-'}")
@@ -597,6 +597,11 @@ def page_findings():
                 src = "AI-generated" if f["ai_provider"] not in (None, "template") else "Template"
                 st.markdown(f"<div class='ai-box'><b>{src} explanation</b> ({f['ai_provider']}) - verify before "
                             f"relying on it.<br>{f['ai_explanation']}</div>", unsafe_allow_html=True)
+            label = "Explain with AI" if f["ai_provider"] in (None, "template") else "Regenerate AI explanation"
+            if st.button(label, key=f"explain{f['id']}"):
+                with st.spinner("Asking the local model..."):
+                    api.post(f"/findings/{f['id']}/explain")
+                st.rerun()
             cc1, cc2 = st.columns(2)
             with cc1:
                 st.markdown("**Evidence**")
