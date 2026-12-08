@@ -1,0 +1,2 @@
+# Vector retrieval (RAG_BACKEND=chroma). The default BM25 retriever needs none of this.
+chromadb>=0.5

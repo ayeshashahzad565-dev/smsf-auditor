@@ -1,0 +1,465 @@
+"""FastAPI application.
+
+Authentication is not implemented in this MVP: the ``X-User`` header names the actor in
+the audit trail. Add real authentication (e.g. OIDC) and role-based access before any
+client data is loaded.
+"""
+from __future__ import annotations
+
+import datetime as dt
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi.responses import Response
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .. import models
+from ..ai.llm import get_llm
+from ..compliance.rules import RULES
+from ..config import get_settings
+from ..db import get_db, init_db
+from ..documents import ingest as ingest_mod
+from ..documents.classify import DOC_TYPES
+from ..documents.extract import ocr_available
+from ..findings.engine import run_audit
+from ..findings.summary import audit_summary
+from ..rag.knowledge import get_kb
+from . import schemas as s
+
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    get_settings().storage_dir.mkdir(parents=True, exist_ok=True)
+    yield
+
+
+app = FastAPI(
+    title="SMSF Audit Assistant API",
+    version="0.1.0",
+    description="AI-assisted SMSF audit support for approved SMSF auditors. The system identifies potential "
+                "issues and gathers evidence; it never forms an audit opinion.",
+    lifespan=lifespan,
+)
+
+
+def actor(x_user: str | None = Header(default=None)) -> str:
+    return x_user or "auditor"
+
+
+def _audit(db: Session, audit_id: int) -> models.Audit:
+    audit = db.get(models.Audit, audit_id)
+    if audit is None:
+        raise HTTPException(404, "Audit not found")
+    return audit
+
+
+def _guard_signed(audit: models.Audit) -> None:
+    if audit.signed_off_at:
+        raise HTTPException(409, "This audit has been signed off and is locked.")
+
+
+# --------------------------------------------------------------------------- system
+
+
+@app.get("/health")
+def health():
+    st = get_settings()
+    llm = get_llm("synthetic")
+    return {"status": "ok", "llm_provider": llm.name, "llm_available": llm.available,
+            "llm_approved_for_client_data": st.llm_approved_for_client_data,
+            "ocr_available": ocr_available(), "rag_backend": st.rag_backend,
+            "knowledge_passages": len(get_kb().passages)}
+
+
+@app.get("/reference/doc-types")
+def doc_types():
+    return DOC_TYPES
+
+
+@app.get("/reference/rules")
+def list_rules():
+    return [{"id": r.id, "title": r.title, "provisions": r.provisions, "description": r.description} for r in RULES]
+
+
+# --------------------------------------------------------------------------- funds
+
+
+@app.post("/funds", response_model=s.FundOut, status_code=201)
+def create_fund(body: s.FundIn, db: Session = Depends(get_db), who: str = Depends(actor)):
+    data = body.model_dump(exclude={"members", "trustees"})
+    fund = models.Fund(**data, trustees=[t.model_dump(mode="json") for t in body.trustees])
+    fund.members = [models.Member(**m.model_dump()) for m in body.members]
+    db.add(fund)
+    db.flush()
+    models.log(db, None, who, "fund.created", fund_id=fund.id, name=fund.name,
+               classification=fund.data_classification)
+    db.commit()
+    db.refresh(fund)
+    return fund
+
+
+@app.get("/funds", response_model=list[s.FundOut])
+def list_funds(db: Session = Depends(get_db)):
+    return db.scalars(select(models.Fund).order_by(models.Fund.name)).all()
+
+
+@app.get("/funds/{fund_id}", response_model=s.FundOut)
+def get_fund(fund_id: int, db: Session = Depends(get_db)):
+    fund = db.get(models.Fund, fund_id)
+    if not fund:
+        raise HTTPException(404, "Fund not found")
+    return fund
+
+
+@app.post("/funds/{fund_id}/members", response_model=s.MemberOut, status_code=201)
+def add_member(fund_id: int, body: s.MemberIn, db: Session = Depends(get_db), who: str = Depends(actor)):
+    if not db.get(models.Fund, fund_id):
+        raise HTTPException(404, "Fund not found")
+    m = models.Member(fund_id=fund_id, **body.model_dump())
+    db.add(m)
+    models.log(db, None, who, "member.added", fund_id=fund_id, name=m.name)
+    db.commit()
+    return m
+
+
+@app.patch("/members/{member_id}", response_model=s.MemberOut)
+def update_member(member_id: int, body: s.MemberIn, db: Session = Depends(get_db), who: str = Depends(actor)):
+    m = db.get(models.Member, member_id)
+    if not m:
+        raise HTTPException(404, "Member not found")
+    for k, v in body.model_dump().items():
+        setattr(m, k, v)
+    models.log(db, None, who, "member.updated", member_id=member_id)
+    db.commit()
+    return m
+
+
+# --------------------------------------------------------------------------- audits
+
+
+@app.post("/audits", response_model=s.AuditOut, status_code=201)
+def create_audit(body: s.AuditIn, db: Session = Depends(get_db), who: str = Depends(actor)):
+    if not db.get(models.Fund, body.fund_id):
+        raise HTTPException(404, "Fund not found")
+    audit = models.Audit(fund_id=body.fund_id, financial_year=body.financial_year, materiality_pct=body.materiality_pct)
+    db.add(audit)
+    db.flush()
+    models.log(db, audit.id, who, "audit.created", fund_id=body.fund_id, financial_year=body.financial_year)
+    db.commit()
+    return audit
+
+
+@app.get("/audits", response_model=list[s.AuditOut])
+def list_audits(fund_id: int | None = None, db: Session = Depends(get_db)):
+    q = select(models.Audit).order_by(models.Audit.created_at.desc())
+    if fund_id:
+        q = q.where(models.Audit.fund_id == fund_id)
+    return db.scalars(q).all()
+
+
+@app.get("/audits/{audit_id}", response_model=s.AuditOut)
+def get_audit(audit_id: int, db: Session = Depends(get_db)):
+    return _audit(db, audit_id)
+
+
+@app.patch("/audits/{audit_id}", response_model=s.AuditOut)
+def update_audit(audit_id: int, body: s.AuditPatch, db: Session = Depends(get_db), who: str = Depends(actor)):
+    audit = _audit(db, audit_id)
+    _guard_signed(audit)
+    changes = body.model_dump(exclude_none=True)
+    for k, v in changes.items():
+        setattr(audit, k, v)
+    models.log(db, audit.id, who, "audit.updated", **changes)
+    db.commit()
+    return audit
+
+
+@app.put("/audits/{audit_id}/financials", response_model=s.AuditOut)
+def correct_financials(audit_id: int, body: s.FinancialsPatch, db: Session = Depends(get_db),
+                       who: str = Depends(actor)):
+    audit = _audit(db, audit_id)
+    _guard_signed(audit)
+    figs = dict(audit.reported_financials or {})
+    for key, value in body.figures.items():
+        old = (figs.get(key) or {}).get("current")
+        figs[key] = {**(figs.get(key) or {}), "current": value, "corrected_by": who}
+        models.log(db, audit.id, who, "financials.corrected", key=key, old=old, new=value)
+    audit.reported_financials = figs
+    if body.confirm:
+        audit.financials_confirmed = True
+        models.log(db, audit.id, who, "financials.confirmed")
+    db.commit()
+    return audit
+
+
+@app.post("/audits/{audit_id}/run")
+def run_tests(audit_id: int, explain: bool = True, db: Session = Depends(get_db), who: str = Depends(actor)):
+    audit = _audit(db, audit_id)
+    _guard_signed(audit)
+    return run_audit(db, audit, actor=who, explain=explain)
+
+
+@app.get("/audits/{audit_id}/summary")
+def summary(audit_id: int, db: Session = Depends(get_db)):
+    return audit_summary(_audit(db, audit_id))
+
+
+@app.get("/audits/{audit_id}/checks", response_model=list[s.CheckOut])
+def checks(audit_id: int, module: str | None = None, outcome: str | None = None, db: Session = Depends(get_db)):
+    items = _audit(db, audit_id).check_results
+    return [c for c in items if (not module or c.module == module) and (not outcome or c.outcome == outcome)]
+
+
+@app.get("/audits/{audit_id}/findings", response_model=list[s.FindingOut])
+def findings(audit_id: int, include_inactive: bool = False, db: Session = Depends(get_db)):
+    order = {"high": 0, "medium": 1, "low": 2}
+    items = [f for f in _audit(db, audit_id).findings if include_inactive or f.active]
+    return sorted(items, key=lambda f: (order.get(f.severity, 3), f.part, f.rule_id))
+
+
+@app.patch("/findings/{finding_id}", response_model=s.FindingOut)
+def review_finding(finding_id: int, body: s.FindingReview, db: Session = Depends(get_db), who: str = Depends(actor)):
+    f = db.get(models.Finding, finding_id)
+    if not f:
+        raise HTTPException(404, "Finding not found")
+    _guard_signed(f.audit)
+    old = f.status
+    f.status = body.status
+    if body.auditor_notes is not None:
+        f.auditor_notes = body.auditor_notes
+    if body.severity:
+        f.severity = body.severity
+    f.reviewed_by, f.reviewed_at = who, dt.datetime.now(dt.timezone.utc)
+    models.log(db, f.audit_id, who, "finding.reviewed", finding_id=f.id, rule_id=f.rule_id, old=old, new=f.status,
+               notes=body.auditor_notes)
+    db.commit()
+    return f
+
+
+@app.get("/audits/{audit_id}/transactions", response_model=list[s.TransactionOut])
+def transactions(audit_id: int, db: Session = Depends(get_db)):
+    return sorted(_audit(db, audit_id).transactions, key=lambda t: (t.txn_date, t.id))
+
+
+@app.patch("/transactions/{txn_id}", response_model=s.TransactionOut)
+def recategorise(txn_id: int, body: s.TransactionPatch, db: Session = Depends(get_db), who: str = Depends(actor)):
+    t = db.get(models.Transaction, txn_id)
+    if not t:
+        raise HTTPException(404, "Transaction not found")
+    models.log(db, t.audit_id, who, "transaction.recategorised", txn_id=t.id, old=t.category, new=body.category)
+    t.category = body.category
+    db.commit()
+    return t
+
+
+@app.get("/audits/{audit_id}/assets", response_model=list[s.AssetOut])
+def assets(audit_id: int, db: Session = Depends(get_db)):
+    return _audit(db, audit_id).assets
+
+
+@app.patch("/assets/{asset_id}", response_model=s.AssetOut)
+def update_asset(asset_id: int, body: s.AssetPatch, db: Session = Depends(get_db), who: str = Depends(actor)):
+    a = db.get(models.Asset, asset_id)
+    if not a:
+        raise HTTPException(404, "Asset not found")
+    _guard_signed(a.audit)
+    changes = body.model_dump(exclude_unset=True)
+    for k, v in changes.items():
+        setattr(a, k, v)
+    models.log(db, a.audit_id, who, "asset.updated", asset_id=a.id, **changes)
+    db.commit()
+    return a
+
+
+@app.get("/audits/{audit_id}/members")
+def member_balances(audit_id: int, db: Session = Depends(get_db)):
+    audit = _audit(db, audit_id)
+    out = []
+    for m in audit.fund.members:
+        b = next((x for x in audit.member_balances if x.member_id == m.id), None)
+        out.append({"member": s.MemberOut.model_validate(m).model_dump(mode="json"),
+                    "balance": {c.name: getattr(b, c.name) for c in models.MemberBalance.__table__.columns} if b else None})
+    return out
+
+
+@app.get("/audits/{audit_id}/log", response_model=list[s.LogOut])
+def audit_log(audit_id: int, db: Session = Depends(get_db)):
+    q = select(models.AuditLogEntry).where(models.AuditLogEntry.audit_id == audit_id).order_by(models.AuditLogEntry.id)
+    return db.scalars(q).all()
+
+
+@app.post("/audits/{audit_id}/sign-off", response_model=s.AuditOut)
+def sign_off(audit_id: int, body: s.SignOffIn, db: Session = Depends(get_db), who: str = Depends(actor)):
+    """Record the approved auditor's own opinions. The system checks readiness; it does not choose the opinion."""
+    audit = _audit(db, audit_id)
+    _guard_signed(audit)
+    problems = []
+    if not body.declaration:
+        problems.append("The auditor declaration must be accepted.")
+    if not audit.independence_confirmed:
+        problems.append("Independence has not been confirmed for this engagement.")
+    if not audit.last_run_at:
+        problems.append("Automated tests have not been run.")
+    elif audit.documents and max(d.uploaded_at for d in audit.documents).replace(tzinfo=dt.timezone.utc) > \
+            audit.last_run_at.replace(tzinfo=dt.timezone.utc):
+        problems.append("Documents were uploaded after the last test run; re-run the tests.")
+    open_high = [f for f in audit.findings if f.active and f.status == "open" and f.severity == "high"]
+    if open_high:
+        problems.append(f"{len(open_high)} high-severity finding(s) have not been reviewed.")
+    if not audit.financials_confirmed:
+        problems.append("Extracted financial statement figures have not been confirmed.")
+    if problems:
+        raise HTTPException(422, {"message": "Audit is not ready for sign-off.", "problems": problems})
+    audit.auditor_name, audit.auditor_san = body.auditor_name, body.auditor_san
+    audit.part_a_opinion, audit.part_b_opinion = body.part_a_opinion, body.part_b_opinion
+    audit.opinion_basis = body.opinion_basis
+    audit.signed_off_by, audit.signed_off_at = body.auditor_name, dt.datetime.now(dt.timezone.utc)
+    audit.status = "signed_off"
+    models.log(db, audit.id, who, "audit.signed_off", auditor=body.auditor_name, san=body.auditor_san,
+               part_a=body.part_a_opinion, part_b=body.part_b_opinion)
+    db.commit()
+    return audit
+
+
+# --------------------------------------------------------------------------- documents
+
+
+@app.post("/audits/{audit_id}/documents", response_model=s.DocumentOut, status_code=201)
+async def upload(audit_id: int, file: UploadFile = File(...), doc_type: str | None = Form(default=None),
+                 db: Session = Depends(get_db), who: str = Depends(actor)):
+    audit = _audit(db, audit_id)
+    _guard_signed(audit)
+    if doc_type and doc_type not in DOC_TYPES:
+        raise HTTPException(422, f"Unknown doc_type. Use one of: {', '.join(DOC_TYPES)}")
+    data = await file.read()
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "File too large (25 MB limit).")
+    try:
+        return ingest_mod.ingest(db, audit, file.filename or "upload", data, file.content_type, doc_type, actor=who)
+    except ingest_mod.DuplicateDocument as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/audits/{audit_id}/documents", response_model=list[s.DocumentOut])
+def list_documents(audit_id: int, db: Session = Depends(get_db)):
+    return _audit(db, audit_id).documents
+
+
+@app.get("/documents/{doc_id}", response_model=s.DocumentDetail)
+def get_document(doc_id: int, db: Session = Depends(get_db)):
+    d = db.get(models.Document, doc_id)
+    if not d:
+        raise HTTPException(404, "Document not found")
+    return d
+
+
+@app.get("/documents/{doc_id}/file")
+def document_file(doc_id: int, db: Session = Depends(get_db)):
+    from pathlib import Path
+
+    d = db.get(models.Document, doc_id)
+    if not d:
+        raise HTTPException(404, "Document not found")
+    return Response(Path(d.storage_path).read_bytes(), media_type=d.content_type or "application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{d.filename}"'})
+
+
+@app.post("/documents/{doc_id}/reclassify", response_model=s.DocumentOut)
+def reclassify(doc_id: int, body: s.ReclassifyIn, db: Session = Depends(get_db), who: str = Depends(actor)):
+    d = db.get(models.Document, doc_id)
+    if not d:
+        raise HTTPException(404, "Document not found")
+    if body.doc_type not in DOC_TYPES:
+        raise HTTPException(422, "Unknown doc_type")
+    _guard_signed(d.audit)
+    return ingest_mod.reprocess(db, d.audit, d, body.doc_type, actor=who)
+
+
+@app.delete("/documents/{doc_id}", status_code=204)
+def delete_document(doc_id: int, db: Session = Depends(get_db), who: str = Depends(actor)):
+    d = db.get(models.Document, doc_id)
+    if not d:
+        raise HTTPException(404, "Document not found")
+    audit = d.audit
+    _guard_signed(audit)
+    ingest_mod.remove_derived(db, audit, d)
+    models.log(db, audit.id, who, "document.deleted", document_id=d.id, filename=d.filename, sha256=d.sha256)
+    db.delete(d)
+    db.commit()
+
+
+# --------------------------------------------------------------------------- reports
+
+
+REPORT_KINDS = {
+    "audit-report": "draft_audit_report",
+    "acr": "draft_acr",
+    "management-letter": "draft_management_letter",
+    "working-papers": "working_papers",
+}
+
+
+@app.get("/audits/{audit_id}/reports/{kind}.pdf")
+def report(audit_id: int, kind: str, db: Session = Depends(get_db), who: str = Depends(actor)):
+    from ..reporting import pdf
+
+    if kind not in REPORT_KINDS:
+        raise HTTPException(404, f"Unknown report. Use one of: {', '.join(REPORT_KINDS)}")
+    audit = _audit(db, audit_id)
+    content = getattr(pdf, REPORT_KINDS[kind])(audit, audit_summary(audit))
+    models.log(db, audit.id, who, "report.generated", kind=kind)
+    db.commit()
+    name = f"{kind}_{audit.fund.name.replace(' ', '_')}_FY{audit.financial_year}.pdf"
+    return Response(content, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.get("/audits/{audit_id}/working-papers")
+def working_papers_json(audit_id: int, db: Session = Depends(get_db)):
+    from ..workpapers.generator import build_working_papers
+
+    audit = _audit(db, audit_id)
+    return build_working_papers(audit, audit_summary(audit))
+
+
+# --------------------------------------------------------------------------- knowledge base
+
+
+@app.get("/knowledge/search")
+def kb_search(q: str = Query(min_length=2), k: int = 5):
+    return get_kb().search(q, k=k)
+
+
+@app.post("/knowledge/documents", status_code=201)
+async def kb_add(file: UploadFile = File(...), who: str = Depends(actor), db: Session = Depends(get_db)):
+    data = await file.read()
+    name = file.filename or "document"
+    if name.lower().endswith(".pdf"):
+        from ..documents.extract import extract_pdf
+
+        text = extract_pdf(data).text
+    else:
+        text = data.decode("utf-8", errors="replace")
+    added = get_kb().add_document(name, text)
+    models.log(db, None, who, "knowledge.added", filename=name, passages=added)
+    db.commit()
+    return {"filename": name, "passages_added": added}
+
+
+# --------------------------------------------------------------------------- demo
+
+
+@app.post("/demo/seed")
+def seed_demo(db: Session = Depends(get_db), who: str = Depends(actor)):
+    """Create the synthetic Harbourview fund, upload its documents and run the tests."""
+    from ..synthetic import generator as g
+
+    fund = create_fund(s.FundIn(**g.FUND, members=[s.MemberIn(**m) for m in g.MEMBERS]), db, who)
+    audit = create_audit(s.AuditIn(fund_id=fund.id, financial_year=g.FY), db, who)
+    for name, data in g.documents():
+        ingest_mod.ingest(db, audit, name, data, "application/pdf", actor=who)
+    result = run_audit(db, audit, actor=who)
+    return {"fund_id": fund.id, "audit_id": audit.id, **result}
