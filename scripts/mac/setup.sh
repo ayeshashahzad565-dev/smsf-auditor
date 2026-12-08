@@ -4,8 +4,8 @@ set -euo pipefail
 source "$(dirname "$0")/common.sh"
 require_mac
 
-say "Installing Postgres 16, Ollama, Python 3.12 and Tesseract (OCR) with Homebrew"
-brew install "$PG_FORMULA" ollama python@3.12 tesseract
+say "Installing Postgres 16, Ollama, Python 3.12, Node.js and Tesseract (OCR) with Homebrew"
+brew install "$PG_FORMULA" ollama python@3.12 node tesseract
 PG_BIN="$(brew --prefix "$PG_FORMULA")/bin"
 
 say "Starting Postgres and creating the '$DB_NAME' database"
@@ -46,6 +46,8 @@ ollama pull "$OLLAMA_MODEL"
 
 mkdir -p "$BACKUP_DIR" "$RUN_DIR" "$LOG_DIR"
 chmod 700 "$BACKUP_DIR"
+
+build_web
 
 if ! fdesetup status 2>/dev/null | grep -q "FileVault is On"; then
   warn "FileVault is off. Turn it on (System Settings > Privacy & Security > FileVault) before any client data."

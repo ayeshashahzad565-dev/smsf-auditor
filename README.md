@@ -23,17 +23,22 @@ pip install -r requirements-dev.txt
 uvicorn smsf_auditor.api.main:app --reload
 ```
 
+In a second terminal, start the web UI (Node.js 20 or later):
+
 ```bash
-streamlit run ui/app.py
+cd web && npm install && npm run dev
 ```
 
-Open <http://localhost:8501> and click **Load synthetic demo**. This generates a
+Open <http://localhost:3000> and click **Load synthetic demo**. This generates a
 fictional fund's documents as PDFs (bank statement, financial statements, holding
 statement, investment schedule, valuation, strategy, minutes, invoices), runs them
 through the real extraction pipeline, and runs every test. API docs are at
 <http://localhost:8000/docs>.
 
-With Docker (PostgreSQL, API and UI):
+The original Streamlit prototype UI still works (`streamlit run ui/app.py`, port 8501)
+while the Next.js UI is confirmed on the Mac; it will then be retired.
+
+With Docker (PostgreSQL, API and the Streamlit prototype UI):
 
 ```bash
 docker compose up --build
@@ -143,7 +148,7 @@ The stack you proposed works, and this build uses most of it. My recommendations
 | Area | Proposed | Used here | Recommendation |
 |---|---|---|---|
 | Backend | FastAPI | FastAPI | Keep. |
-| Frontend | Streamlit | Streamlit, custom dark theme | Good for the pilot. Move to **React/Next.js** once workflows settle: multi-user review, auth and fine-grained state are hard in Streamlit. The API is already separate, so this is a front-end swap. |
+| Frontend | Streamlit | **Next.js** (Streamlit kept as the prototype) | Moved to Next.js for fast page loads and fine-grained state. It talks only to the FastAPI service, through a typed client generated from the API schema. See [web/README.md](web/README.md). |
 | Database | PostgreSQL | PostgreSQL (SQLite for local dev) | Keep. Add **Alembic** migrations before real data (the MVP uses `create_all`). |
 | AI | Gemini / Groq | Both, via plain HTTPS, plus offline mode | **Free tiers are for synthetic data only.** Google's free Gemini tier may use content to improve its products. For client data use a paid/enterprise tier with no training on inputs and Australian data residency where possible (e.g. Vertex AI in `australia-southeast1`), and assess cross-border disclosure under APP 8 of the Privacy Act 1988. Groq processes in the US. |
 | Extraction | PyMuPDF + OCR | PyMuPDF + Tesseract (via PyMuPDF) | Fine for typed PDFs. For scanned tables at volume, consider **AWS Textract or Google Document AI** (both available in Sydney regions). |
@@ -203,7 +208,8 @@ knowledge/        retrieval summaries of SISA, SISR, standards, ATO guidance
   firm/           approved_rules.md: the auditor-reviewed rules added to AI prompts
 scripts/mac/      setup, start, stop, backup, restore for an Apple Silicon Mac
 scripts/          benchmark_llm.py: compare local models on the synthetic fund
-ui/               Streamlit app
+web/              Next.js UI (App Router, TanStack Query, typed API client)
+ui/               Streamlit prototype UI (to be retired)
 tests/            47 tests, including end-to-end, fake-LLM and local-only paths
 ```
 
@@ -217,4 +223,4 @@ tests/            47 tests, including end-to-end, fake-LLM and local-only paths
    reg 13.12, related-party detection from ASIC/ABN lookups.
 4. **External confirmations**: bank and registry data feeds (e.g. via the fund's
    administration platform) instead of PDFs.
-5. **Front end**: React/Next.js with proper multi-user review, once the workflow is proven.
+5. **Logins and roles** in the Next.js UI before any client data (roadmap Phase 4).

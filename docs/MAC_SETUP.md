@@ -19,10 +19,10 @@ From the project folder:
 scripts/mac/setup.sh
 ```
 
-It installs Postgres 16, Ollama, Python 3.12 and Tesseract with Homebrew, creates the
-`smsf_auditor` database and the `.venv` Python environment, writes `.env` for the Mac, and
-downloads the AI model (`gemma4:e4b-it-qat`, about 6 GB, first time only). Then it stops
-everything again.
+It installs Postgres 16, Ollama, Python 3.12, Node.js and Tesseract with Homebrew, creates
+the `smsf_auditor` database and the `.venv` Python environment, writes `.env` for the Mac,
+downloads the AI model (`gemma4:e4b-it-qat`, about 6 GB, first time only) and builds the
+web UI. Then it stops everything again.
 
 ## Each session
 
@@ -32,8 +32,12 @@ scripts/mac/start.sh
 
 This starts Postgres and Ollama, loads the model into memory, starts the API and the UI,
 prints a health check (which model reads client data, the firm AI rules version, free
-disk space, the last backup) and opens <http://localhost:8501>. The first explanation of a
+disk space, the last backup) and opens <http://localhost:3000>. The first explanation of a
 session is a few seconds slower while the model loads.
+
+After a `git pull`, `start.sh` rebuilds the web UI by itself (about a minute) if its code
+changed. To use the original Streamlit UI instead, run `UI=streamlit scripts/mac/start.sh`
+(it opens on port 8501).
 
 ```bash
 scripts/mac/stop.sh
@@ -92,7 +96,8 @@ leave the Mac short of memory when everything else is running.
 
 The app listens only on the Mac itself. For a second person to use it from their own
 laptop, both machines join a private network (for example Tailscale) and you start the
-app with `BIND=0.0.0.0 scripts/mac/start.sh`. Do this only once logins are in place
+app with `BIND=0.0.0.0 scripts/mac/start.sh`. This opens the web UI only: the API always
+stays on the Mac, and the UI passes requests to it. Do this only once logins are in place
 (roadmap Phase 4): until then anyone who can reach the Mac's port can use the app.
 
 ## Firm rules for the AI

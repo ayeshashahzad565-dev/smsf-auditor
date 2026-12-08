@@ -24,13 +24,20 @@ start_bg() {  # start_bg <name> <command...>
   echo $! >"$RUN_DIR/$name.pid"
 }
 
+[[ "$UI" == "streamlit" ]] || build_web
+
 say "Starting the API and the UI"
-start_bg api .venv/bin/uvicorn smsf_auditor.api.main:app --host "$BIND" --port "$API_PORT"
+start_bg api .venv/bin/uvicorn smsf_auditor.api.main:app --host 127.0.0.1 --port "$API_PORT"
 wait_for "The API" 60 curl -sf "http://127.0.0.1:$API_PORT/health"
 export API_URL="http://127.0.0.1:$API_PORT"
-start_bg ui .venv/bin/streamlit run ui/app.py \
-  --server.address "$BIND" --server.port "$UI_PORT" --server.headless true
-wait_for "The UI" 60 curl -sf "http://127.0.0.1:$UI_PORT/_stcore/health"
+if [[ "$UI" == "streamlit" ]]; then
+  start_bg ui .venv/bin/streamlit run ui/app.py \
+    --server.address "$BIND" --server.port "$UI_PORT" --server.headless true
+  wait_for "The UI" 60 curl -sf "http://127.0.0.1:$UI_PORT/_stcore/health"
+else
+  start_bg ui "$ROOT/web/node_modules/.bin/next" start "$ROOT/web" -H "$BIND" -p "$UI_PORT"
+  wait_for "The UI" 60 curl -sf "http://127.0.0.1:$UI_PORT/api/health"
+fi
 
 say "Health check"
 curl -s "http://127.0.0.1:$API_PORT/health" | .venv/bin/python -c '
