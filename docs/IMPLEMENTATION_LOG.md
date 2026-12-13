@@ -103,3 +103,46 @@ backup and restore scripts stay in git history at that commit.
   schema), append-only triggers, audit deletion blocked, foreign keys, every delete path,
   evidence references (deleted document and tampered file) blocking sign-off.
 - Gate: 73 passed, golden snapshot unchanged; typed API client regenerated, typecheck passes.
+
+## Step 4: Encrypted backups and a tested restore (D4)
+
+- `smsf_auditor/backup.py` (`python -m smsf_auditor.backup create | verify | restore | status |
+  init-key | activate`):
+  - Online snapshot of the database (SQLite backup API, so the app can stay running), every
+    document, and a manifest: per-file SHA-256, schema revision, row counts, integrity
+    result, code commit. Streamed as tar.gz straight into `age`, so no unencrypted archive
+    is ever written outside the app's own `data/` folder (temporary folder, 0700, removed).
+  - A `.sha256` file beside each archive catches a damaged copy before decryption.
+  - Retention: 30 daily and 12 monthly. Copies to each folder in `BACKUP_COPY_DIRS` that is
+    plugged in (encrypted external drive), with a warning after 7 days without one.
+  - Restore: decrypts into a private folder, refuses unsafe paths in the archive, checks
+    every file against the manifest, the database's integrity and row counts, and every
+    document reference. A backup from an older schema is migrated forward; one from a
+    newer schema is refused. Current data is moved aside to `data/pre-restore-<time>/`,
+    never deleted. A **drill** (`verify`) does all of this and changes nothing.
+  - Backups, drills and restores are recorded in the audit trail.
+- **Key handling (D4):** `init-key` writes the private key only to removable media
+  (`/Volumes/...`), never over an existing file, 0600; the Mac keeps only the public key
+  (`config/backup-recipients.txt`, git-ignored). A second recipient (e.g. a partner's key)
+  can be added.
+- **Not activated:** automated backups (on stop, at start-up when a day old, daily via
+  launchd) do nothing until `activate`, which requires the key on removable media, a typed
+  confirmation that a paper copy is stored, and a successful test backup *and* restore drill
+  with that key. Until then, a schema migration at start-up keeps an unencrypted
+  **local safety copy** of the database in `data/safety-copies/` (same disk and protection as
+  the live file; the newest 3 kept).
+- Mac scripts: `backup.sh`, `restore.sh` (`--drill`), `backup_setup.sh /Volumes/<USB>`
+  (key, paper copy, test restore, activation, optional schedule), `backup_schedule.sh
+  install|remove`. `start.sh` runs the start-up backup and prints backup warnings; `stop.sh`
+  backs up on stop.
+- Document paths are now stored relative to `STORAGE_DIR` (`smsf_auditor/storage.py`), so a
+  restored or moved data folder still resolves; old absolute paths keep working.
+- `GET /system/backup-status`. CI installs `age`.
+- New `tests/test_backup.py` (14 tests): round trip (no plaintext in the archive; every
+  table identical), drill changes nothing, wrong key, tampered archive, newer schema refused,
+  manifest mismatch, unsafe archive entry, older backup migrated forward, retention, copy to
+  an external folder, private key refused on the internal disk, automation waits for
+  activation, pre-migration safety copy.
+- **Needs the Mac:** FileVault status, the USB stick and backup drive, `backup_setup.sh`,
+  and the first restore drill on real hardware.
+- Gate: 88 passed, golden snapshot unchanged; typed API client regenerated, typecheck passes.

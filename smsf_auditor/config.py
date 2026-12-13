@@ -31,6 +31,17 @@ class Settings(BaseSettings):
     chroma_dir: Path = ROOT_DIR / "data" / "chroma"
     knowledge_dir: Path = ROOT_DIR / "knowledge"
 
+    # Encrypted backups (age). Only the public key (recipients file) is kept on this Mac.
+    backup_dir: Path = Path.home() / "SMSF-Auditor-Backups"
+    # Extra destinations, e.g. an encrypted external drive: "/Volumes/SMSF-Backup" (":"-separated).
+    backup_copy_dirs: str = ""
+    backup_config_dir: Path = ROOT_DIR / "config"
+    backup_keep_daily: int = 30
+    backup_keep_monthly: int = 12
+    backup_max_age_hours: int = 24
+    backup_offsite_warn_days: int = 7
+    backup_drill_warn_days: int = 90
+
     # Tolerance (AUD) under which a reconciliation difference is treated as rounding.
     reconciliation_tolerance: float = 1.00
 

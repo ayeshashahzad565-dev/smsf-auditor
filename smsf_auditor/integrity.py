@@ -17,6 +17,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from . import models
+from .storage import resolve
 
 
 def database_problems(engine: Engine) -> list[str]:
@@ -64,7 +65,7 @@ def evidence_problems(db: Session, audit: models.Audit, verify_files: bool = Tru
         if f.active:
             check("Finding", f"{f.rule_id} (#{f.id})", f.evidence)
     for d in audit.documents:
-        path = Path(d.storage_path)
+        path = resolve(d.storage_path)
         if not path.is_file():
             problems.append({"where": f"Document {d.filename}", "problem": "the stored file is missing"})
         elif verify_files and file_sha256(path) != d.sha256:

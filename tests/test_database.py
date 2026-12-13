@@ -1,7 +1,6 @@
 """SQLite hardening: connection settings, migrations, the append-only audit trail, foreign
 keys, adoption of a pre-migration database, start-up refusals and evidence references."""
 import datetime as dt
-from pathlib import Path
 
 import pytest
 from sqlalchemy import text
@@ -9,6 +8,7 @@ from sqlalchemy.exc import DatabaseError, IntegrityError
 
 from smsf_auditor import migrate, models
 from smsf_auditor.db import SessionLocal, UnsupportedDatabase, engine, make_engine
+from smsf_auditor.storage import resolve
 
 
 @pytest.fixture
@@ -146,7 +146,7 @@ def test_evidence_references_are_checked(client):
     docs = {d["filename"]: d for d in client.get(f"/audits/{aid}/documents").json()}
     # A stored file that changes after upload is caught by its SHA-256.
     with SessionLocal() as db:
-        path = Path(db.get(models.Document, docs["invoice_strata.pdf"]["id"]).storage_path)
+        path = resolve(db.get(models.Document, docs["invoice_strata.pdf"]["id"]).storage_path)
     path.write_bytes(path.read_bytes() + b"\n%tampered")
     # A cited document deleted after the last run leaves dangling references.
     assert client.delete(f"/documents/{docs['bank_statement_FY2026.pdf']['id']}").status_code == 204
@@ -166,3 +166,14 @@ def test_evidence_references_are_checked(client):
 def test_status_command(capsys):
     assert migrate.main(["status"]) == 0
     assert "database: current" in capsys.readouterr().out
+
+
+def test_document_paths_are_relative_and_old_absolute_paths_still_resolve(client, demo):
+    with SessionLocal() as db:
+        doc = db.get(models.Audit, demo["audit_id"]).documents[0]
+        assert not doc.storage_path.startswith("/")  # recorded relative to STORAGE_DIR
+        stored = resolve(doc.storage_path)
+        assert stored.is_file()
+        # A record from before this change holds an absolute path from another machine.
+        old = f"/Users/someone/smsf-auditor/data/uploads/{doc.storage_path}"
+        assert resolve(old) == stored

@@ -23,6 +23,9 @@ if [[ "$db_state" == "behind" || "$db_state" == "legacy" ]]; then
   fi
 fi
 
+# Daily encrypted backup at start-up when the last one is over a day old (only once activated).
+"$ROOT/scripts/mac/backup.sh" --startup || warn "The start-up backup failed: see above."
+
 say "Starting Ollama"
 brew services start ollama >/dev/null
 wait_for "Ollama" 30 ollama_up
@@ -67,6 +70,7 @@ assert_loopback_only "The API" "$API_PORT"
 assert_loopback_only "The UI" "$UI_PORT"
 assert_loopback_only "Ollama" 11434
 echo "  Network: API, UI and Ollama listen on this Mac only (127.0.0.1)"
+"$PY" -m smsf_auditor.backup status --warnings-only || true
 
 say "Ready: http://localhost:$UI_PORT"
 open "http://localhost:$UI_PORT" 2>/dev/null || true

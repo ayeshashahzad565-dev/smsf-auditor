@@ -20,6 +20,8 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
+      - name: age (encrypted backup tests)
+        run: sudo apt-get update -q && sudo apt-get install -y -q age
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
 

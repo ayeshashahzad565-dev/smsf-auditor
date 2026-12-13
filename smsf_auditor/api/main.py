@@ -83,6 +83,14 @@ def health():
             "knowledge_passages": len(get_kb().passages)}
 
 
+@app.get("/system/backup-status")
+def backup_status():
+    """Key, activation, last backup, off-Mac copy and restore drill, with what needs attention."""
+    from .. import backup
+
+    return backup.status(backup.Paths.from_settings())
+
+
 @app.get("/reference/doc-types")
 def doc_types():
     return DOC_TYPES
@@ -389,12 +397,12 @@ def get_document(doc_id: int, db: Session = Depends(get_db)):
 
 @app.get("/documents/{doc_id}/file")
 def document_file(doc_id: int, db: Session = Depends(get_db)):
-    from pathlib import Path
+    from ..storage import resolve
 
     d = db.get(models.Document, doc_id)
     if not d:
         raise HTTPException(404, "Document not found")
-    return Response(Path(d.storage_path).read_bytes(), media_type=d.content_type or "application/pdf",
+    return Response(resolve(d.storage_path).read_bytes(), media_type=d.content_type or "application/pdf",
                     headers={"Content-Disposition": f'inline; filename="{d.filename}"'})
 
 

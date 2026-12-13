@@ -19,6 +19,7 @@ from ..ai.llm import get_llm
 from ..ai.tasks import extract_structured
 from ..config import get_settings
 from ..financial.categorise import categorise, extract_counterparty
+from ..storage import record, resolve
 from . import classify, extract, parsers
 
 
@@ -64,7 +65,7 @@ def ingest(db: Session, audit: models.Audit, filename: str, data: bytes, content
     else:
         doc_type, method = classify.classify(extracted.text, filename, llm)
     doc = models.Document(audit_id=audit.id, filename=filename, content_type=content_type, sha256=sha,
-                          storage_path=str(path), doc_type=doc_type, classification_method=method,
+                          storage_path=record(path), doc_type=doc_type, classification_method=method,
                           page_count=len(extracted.pages), extraction_method=extracted.method,
                           pages=[p.text for p in extracted.pages])
     db.add(doc)
@@ -80,7 +81,7 @@ def ingest(db: Session, audit: models.Audit, filename: str, data: bytes, content
 def reprocess(db: Session, audit: models.Audit, doc: models.Document, doc_type: str, actor: str = "user") -> models.Document:
     """Re-parse a document as ``doc_type`` (used when the auditor corrects a classification)."""
     remove_derived(db, audit, doc)
-    data = Path(doc.storage_path).read_bytes()
+    data = resolve(doc.storage_path).read_bytes()
     extracted = extract.extract(data, doc.filename, doc.content_type)
     old = doc.doc_type
     doc.doc_type, doc.classification_method = doc_type, "manual"
