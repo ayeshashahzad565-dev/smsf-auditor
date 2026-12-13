@@ -250,3 +250,52 @@ export function useAddKnowledge() {
     },
   });
 }
+
+// ---------------------------------------------------------------- Claude (released research only)
+
+export type ResearchPurpose = "research" | "summary";
+export type ResearchPreview = {
+  allowed: boolean; problems: string[]; purpose: ResearchPurpose; model: string | null;
+  payload: { model: string | null; max_tokens: number; system: string; messages: { role: string; content: string }[] };
+  payload_sha256: string; sources: string[]; estimated_input_tokens: number; max_output_tokens: number;
+};
+export type ResearchAnswer = {
+  answer: string; removed_sentences: number; model: string; sources: string[]; stop_reason: string | null;
+  input_tokens: number; output_tokens: number; cost: number | null; payload_sha256: string;
+};
+export type ResearchStatus = {
+  enabled: boolean; problems: string[]; models: Record<string, string | null>;
+  max_input_tokens: number; max_output_tokens: number; prices_set: boolean;
+  usage: { month_start: string; requests: number; tokens: number; token_limit: number; cost: number | null; budget: number | null };
+};
+export type Disclosure = {
+  id: number; created_at: string; actor: string; purpose: string; outcome: string; model: string | null;
+  payload_sha256: string; sources: string[]; problems: string[]; input_tokens: number; output_tokens: number;
+  cost: number | null; request_id: string | null;
+};
+
+export const useResearchStatus = () =>
+  useQuery({ queryKey: ["research", "status"], queryFn: () => request<ResearchStatus>("/research/status") });
+
+export const useDisclosures = () =>
+  useQuery({ queryKey: ["research", "disclosures"], queryFn: () => request<Disclosure[]>("/research/disclosures") });
+
+const jsonPost = (body: unknown): RequestInit => ({
+  method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" },
+});
+
+export function useResearchPreview() {
+  return useMutation({
+    mutationFn: (b: { purpose: ResearchPurpose; text: string; released: boolean }) =>
+      request<ResearchPreview>("/research/preview", jsonPost(b)),
+  });
+}
+
+export function useResearchAsk() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (b: { purpose: ResearchPurpose; text: string; released: boolean; payload_sha256: string }) =>
+      request<ResearchAnswer>("/research/ask", jsonPost(b)),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["research"] }),
+  });
+}

@@ -196,3 +196,49 @@ backup and restore scripts stay in git history at that commit.
   now asserts the figures are held, then accepted (same figures and category as before).
 - Gate: 100 passed, golden snapshot unchanged; typed API client regenerated; lint and
   typecheck pass.
+
+## Step 7: Claude behind a privacy gate; Gemini and Groq removed (D2, D6)
+
+- **Gemini and Groq removed** (code, settings, `.env.example`, tests). Fund work (explanations,
+  document types, proposed figures) uses only the local Ollama model or none, for *every*
+  classification: synthetic data is handled exactly like client data. `LLM_PROVIDER` other
+  than `ollama`/`offline` runs offline with a warning.
+- **New funds are client data.** The API accepts only `client` (default); `synthetic` is set
+  only by the synthetic data generator, and there is no way to change a fund's
+  classification afterwards. Web and Streamlit forms updated.
+- **`smsf_auditor/ai/claude_gate.py`**, the only module that imports the Anthropic SDK (test).
+  Claude receives a research question or published regulatory text the auditor releases,
+  plus passages from the bundled public corpus (never uploaded knowledge documents). Never
+  fund data, and never "anonymised" fund data.
+  - **Off by default:** needs `CLAUDE_ENABLED=true`, a model (`CLAUDE_MODEL`, or per task
+    `CLAUDE_MODEL_RESEARCH` / `CLAUDE_MODEL_SUMMARY`) and `CLAUDE_MONTHLY_TOKEN_LIMIT`.
+    **No model id or price is written in code** (D6): the firm sets current values.
+  - **Preview, then send:** `POST /research/preview` returns the exact request; `/research/ask`
+    rebuilds it and refuses if it differs from the preview (SHA-256), if the auditor has not
+    ticked the release statement, or if the local screen finds client information: any name
+    in the database (funds, members, trustees, related parties, counterparties, assets,
+    documents, and the distinctive words of people's and entities' names), TFN-like and
+    other long numbers, ABNs, BSBs, emails, phone numbers, street addresses, exact dates.
+    Refused, not redacted.
+  - **Limits (D6):** per-request input (estimated locally; nothing is sent to count tokens)
+    and output tokens; monthly token limit; optional prices and monthly budget. Actual usage
+    comes from Claude's response.
+  - **Disclosure log:** new append-only table `ai_disclosures` (migration `0004`): every
+    request, sent or refused, with the exact payload, SHA-256, purpose, model, tokens, cost
+    and request id; also in the audit trail (`claude.sent` / `claude.refused` / `claude.error`).
+  - Answers pass the same opinion screen as local explanations.
+- UI: **Regulatory research** page (task, text, release statement, preview of exactly what
+  would be sent, send, usage and limits, disclosure log).
+- `anthropic>=2.20,<3` added to `requirements.txt`.
+- New `tests/test_claude_gate.py` (22 tests, fake transport inside the SDK, nothing leaves the
+  machine): only the gate imports the SDK; fund work never uses a cloud model; off until
+  configured; ten kinds of client information refused with nothing sent; release and
+  preview match required; the request sent equals the preview and contains no database
+  name, transaction description or document text; uploaded knowledge never sent; monthly
+  token limit, budget and per-request limits; disclosure log append-only; new funds are
+  client data. `test_client_data_never_goes_to_a_cloud_llm` rewritten for the new rule
+  (fund data never leaves the Mac, for any provider setting).
+- **Needs the employer:** written authorisation before `CLAUDE_ENABLED=true`, and the choice
+  of model and limits.
+- Gate: 120 passed, golden snapshot unchanged; typed API client regenerated; lint and
+  typecheck pass.

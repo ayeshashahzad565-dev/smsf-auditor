@@ -52,7 +52,6 @@ function NewFund() {
   const [trusteeType, setTrusteeType] = useState<"corporate" | "individual">("corporate");
   const [corp, setCorp] = useState("");
   const [est, setEst] = useState("2015-07-01");
-  const [cls, setCls] = useState<"synthetic" | "client">("synthetic");
   const [members, setMembers] = useState<MemberRow[]>([blankMember()]);
   const [related, setRelated] = useState("");
   const [created, setCreated] = useState<string | null>(null);
@@ -69,7 +68,7 @@ function NewFund() {
     }));
     const body: Schemas["FundIn"] = {
       name: name.trim(), abn: abn || null, trustee_type: trusteeType, corporate_trustee_name: corp || null,
-      establishment_date: est || null, data_classification: cls,
+      establishment_date: est || null, data_classification: "client",
       trustees: mem.filter((m) => m.is_trustee).map((m) => ({ name: m.name, is_member: true, disqualified: false })),
       related_parties: related.split("\n").map((x) => x.trim()).filter(Boolean), members: mem,
     };
@@ -84,7 +83,8 @@ function NewFund() {
   return (
     <Card>
       <PanelTitle title="New fund" sub="Fund profile, members and related parties" />
-      <Notice>Start with synthetic data. Real client records need logins, access controls and a privacy assessment first (roadmap Phase 4).</Notice>
+      <Notice>Funds created here are client data: AI for them runs only on this Mac. Use the synthetic demo for testing.
+        Real client records need logins, access controls and a privacy assessment first (roadmap Phase 4).</Notice>
       <form onSubmit={submit} className="space-y-4">
         <label className="block"><Label>Fund name</Label>
           <input className="field" required value={name} onChange={(e) => setName(e.target.value)} /></label>
@@ -98,10 +98,8 @@ function NewFund() {
             <input className="field" value={corp} disabled={trusteeType !== "corporate"} onChange={(e) => setCorp(e.target.value)} /></label>
           <label><Label>Establishment date</Label>
             <input type="date" className="field" value={est} onChange={(e) => setEst(e.target.value)} /></label>
-          <label><Label>Data classification</Label>
-            <select className="field" value={cls} onChange={(e) => setCls(e.target.value as typeof cls)}>
-              <option value="synthetic">Synthetic</option><option value="client">Client</option>
-            </select></label>
+          <label><Label hint="Only the synthetic data generator makes synthetic funds">Data classification</Label>
+            <input className="field" value="Client data" disabled /></label>
         </div>
         <div>
           <Label>Members</Label>

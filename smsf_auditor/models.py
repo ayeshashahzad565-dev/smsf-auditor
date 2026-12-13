@@ -39,7 +39,8 @@ class Fund(Base):
     # Names of relatives and related entities (companies, trusts) for related-party matching.
     related_parties: Mapped[list] = mapped_column(JSON, default=list)
     # synthetic | client. Client data is never sent to an external LLM unless approved in config.
-    data_classification: Mapped[str] = mapped_column(String(20), default="synthetic")
+    # "client" unless made by the synthetic data generator; set once, never changed.
+    data_classification: Mapped[str] = mapped_column(String(20), default="client")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     members: Mapped[list[Member]] = relationship(back_populates="fund", cascade="all, delete-orphan")
@@ -286,6 +287,28 @@ class AuditLogEntry(Base):
     action: Mapped[str] = mapped_column(String(100))
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class AIDisclosure(Base):
+    """Every request to an outside AI service (Claude), allowed or refused: what, why, and its cost.
+
+    Kept locally; the request's exact text is kept so the firm can see what left the Mac."""
+
+    __tablename__ = "ai_disclosures"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    actor: Mapped[str] = mapped_column(String(200))
+    purpose: Mapped[str] = mapped_column(String(40))  # research | summary
+    outcome: Mapped[str] = mapped_column(String(20))  # sent | refused | error
+    model: Mapped[str | None] = mapped_column(String(100))
+    payload_sha256: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict] = mapped_column(JSON)  # exactly what was (or would have been) sent
+    sources: Mapped[list] = mapped_column(JSON, default=list)  # corpus references included
+    problems: Mapped[list] = mapped_column(JSON, default=list)  # why it was refused
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cost: Mapped[float | None] = mapped_column(Float)
+    request_id: Mapped[str | None] = mapped_column(String(100))
 
 
 def log(db, audit_id: int | None, actor: str, action: str, **detail) -> None:

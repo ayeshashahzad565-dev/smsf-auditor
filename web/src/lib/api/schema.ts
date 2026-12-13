@@ -41,6 +41,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/research/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Research Status
+         * @description Whether Claude may be used, the model per task, limits and this month's usage.
+         */
+        get: operations["research_status_research_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/research/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Research Preview
+         * @description Exactly what would be sent to Claude, and whether it may be. Sends nothing.
+         */
+        post: operations["research_preview_research_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/research/ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Research Ask
+         * @description Send a previewed, released research request to Claude. Refused (nothing sent) unless every check passes.
+         */
+        post: operations["research_ask_research_ask_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/research/disclosures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Research Disclosures
+         * @description The disclosure log: every request to Claude, sent or refused, newest first.
+         */
+        get: operations["research_disclosures_research_disclosures_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/reference/doc-types": {
         parameters: {
             query?: never;
@@ -1083,10 +1163,10 @@ export interface components {
             related_parties: string[];
             /**
              * Data Classification
-             * @default synthetic
-             * @enum {string}
+             * @default client
+             * @constant
              */
-            data_classification: "synthetic" | "client";
+            data_classification: "client";
             /**
              * Members
              * @default []
@@ -1185,6 +1265,30 @@ export interface components {
         ReclassifyIn: {
             /** Doc Type */
             doc_type: string;
+        };
+        /**
+         * ResearchIn
+         * @description A research question, or regulatory text to summarise, that the auditor releases to Claude.
+         *
+         *     ``released`` is the auditor's statement that the text is non-confidential regulatory or
+         *     general research material and contains no client, member or fund information.
+         */
+        ResearchIn: {
+            /**
+             * Purpose
+             * @default research
+             * @enum {string}
+             */
+            purpose: "research" | "summary";
+            /** Text */
+            text: string;
+            /**
+             * Released
+             * @default false
+             */
+            released: boolean;
+            /** Payload Sha256 */
+            payload_sha256?: string | null;
         };
         /** SignOffIn */
         SignOffIn: {
@@ -1319,6 +1423,125 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    research_status_research_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    research_preview_research_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    research_ask_research_ask_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "x-user"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    research_disclosures_research_disclosures_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

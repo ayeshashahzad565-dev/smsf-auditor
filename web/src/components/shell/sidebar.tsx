@@ -1,8 +1,6 @@
 "use client";
 
-import {
-  AlertTriangle, BookOpen, Briefcase, ClipboardCheck, FileText, Gauge, History, Landmark, ListChecks, Scale, Settings2,
-} from "lucide-react";
+import { AlertTriangle, BookOpen, Briefcase, ClipboardCheck, FileText, Gauge, History, Landmark, ListChecks, Scale, Settings2, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSyncExternalStore } from "react";
@@ -66,7 +64,7 @@ function SystemStatus() {
     <div className="space-y-1 text-xs text-muted">
       <div className="flex justify-between"><span>API</span>
         <span className="text-text">Online <span className="ml-1 inline-block h-2 w-2 rounded-full bg-accent" /></span></div>
-      <div className="flex justify-between gap-2"><span>AI for client data</span>
+      <div className="flex justify-between gap-2"><span>AI for fund data</span>
         <span className="truncate text-soft" title={h.llm_for_client_data}>{h.llm_for_client_data}</span></div>
       <div className="flex justify-between"><span>Firm AI rules</span>
         <span className={rules.in_prompts ? "text-good" : "text-warning"}>
@@ -100,6 +98,7 @@ export function Sidebar() {
         })}
         <div className="px-3 pb-1 pt-4 text-[11px] font-medium uppercase tracking-wider text-[#6f6f74]">Reference</div>
         <NavLink href="/knowledge" label="Knowledge base" icon={BookOpen} active={pathname === "/knowledge"} />
+        <NavLink href="/research" label="Regulatory research" icon={Sparkles} active={pathname === "/research"} />
       </nav>
 
       <div className="space-y-4 border-t border-line pt-4">

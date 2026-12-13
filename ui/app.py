@@ -317,7 +317,7 @@ def page_engagements():
             ttype = c2.selectbox("Trustee type", ["corporate", "individual"])
             corp = c3.text_input("Corporate trustee name")
             est = c1.date_input("Establishment date", value=dt.date(2015, 7, 1), min_value=dt.date(1980, 1, 1))
-            cls = c2.selectbox("Data classification", ["synthetic", "client"])
+            cls = c2.selectbox("Data classification", ["client"], help="Only the synthetic data generator makes synthetic funds")
             members = st.data_editor(pd.DataFrame([{"name": "", "date_of_birth": None, "tfn_provided": True,
                                                     "condition_of_release_met": None, "is_trustee": True}]),
                                      num_rows="dynamic", use_container_width=True,

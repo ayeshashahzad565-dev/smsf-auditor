@@ -14,12 +14,12 @@ def test_guardrails_remove_opinions():
 
 
 def test_client_data_never_goes_to_a_cloud_llm(monkeypatch):
+    """Fund data, client or synthetic, only ever reaches the local model (Gemini and Groq removed, D2)."""
     s = get_settings()
-    for provider, key in (("groq", "groq_api_key"), ("gemini", "gemini_api_key")):
+    for provider in ("groq", "gemini", "claude"):
         monkeypatch.setattr(s, "llm_provider", provider)
-        monkeypatch.setattr(s, key, "test-key")
         assert isinstance(get_llm("client"), OfflineClient)
-        assert get_llm("synthetic").name.startswith(provider)
+        assert isinstance(get_llm("synthetic"), OfflineClient)
 
 
 def test_citations_lead_with_tested_provision():

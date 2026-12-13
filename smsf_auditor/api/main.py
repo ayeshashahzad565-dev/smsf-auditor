@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import models
-from ..ai import assist
+from ..ai import assist, claude_gate
 from ..ai.guardrails import approved_rules
 from ..ai.llm import get_llm
 from ..compliance.rules import RULES
@@ -73,7 +73,7 @@ def _guard_signed(audit: models.Audit) -> None:
 @app.get("/health")
 def health():
     st = get_settings()
-    llm, client_llm = get_llm("synthetic"), get_llm("client")
+    llm = client_llm = get_llm("client")  # the same local (or offline) model for every fund
     rules = approved_rules()
     return {"status": "ok", "llm_provider": llm.name, "llm_available": llm.available,
             "llm_for_client_data": client_llm.name, "llm_concurrency": st.llm_concurrency,
@@ -81,7 +81,9 @@ def health():
             "approved_rules": {"status": rules.status, "version": rules.version, "reviewed_by": rules.reviewed_by,
                                "reviewed_on": rules.reviewed_on, "in_prompts": rules.in_prompts},
             "ocr_available": ocr_available(), "rag_backend": "bm25",
-            "knowledge_passages": len(get_kb().passages)}
+            "knowledge_passages": len(get_kb().passages),
+            "claude_research": {"enabled": st.claude_enabled and bool(claude_gate.model_for("research"))
+                                and st.claude_monthly_token_limit > 0, "fund_data": False}}
 
 
 @app.get("/system/backup-status")
@@ -90,6 +92,45 @@ def backup_status():
     from .. import backup
 
     return backup.status(backup.Paths.from_settings())
+
+
+# --------------------------------------------------------------------------- Claude (research only)
+
+
+@app.get("/research/status")
+def research_status(db: Session = Depends(get_db)):
+    """Whether Claude may be used, the model per task, limits and this month's usage."""
+    return claude_gate.status(db)
+
+
+@app.post("/research/preview")
+def research_preview(body: s.ResearchIn, db: Session = Depends(get_db)):
+    """Exactly what would be sent to Claude, and whether it may be. Sends nothing."""
+    try:
+        return claude_gate.preview(db, body.purpose, body.text, body.released)
+    except claude_gate.GateError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/research/ask")
+def research_ask(body: s.ResearchIn, db: Session = Depends(get_db), who: str = Depends(actor)):
+    """Send a previewed, released research request to Claude. Refused (nothing sent) unless every check passes."""
+    if not body.payload_sha256:
+        raise HTTPException(422, "Preview the request first, then send it with its payload_sha256.")
+    try:
+        return claude_gate.send(db, body.purpose, body.text, body.released, body.payload_sha256, who)
+    except claude_gate.GateError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/research/disclosures")
+def research_disclosures(limit: int = Query(50, ge=1, le=500), db: Session = Depends(get_db)):
+    """The disclosure log: every request to Claude, sent or refused, newest first."""
+    rows = db.scalars(select(models.AIDisclosure).order_by(models.AIDisclosure.id.desc()).limit(limit))
+    return [{"id": d.id, "created_at": d.created_at, "actor": d.actor, "purpose": d.purpose, "outcome": d.outcome,
+             "model": d.model, "payload_sha256": d.payload_sha256, "sources": d.sources, "problems": d.problems,
+             "input_tokens": d.input_tokens, "output_tokens": d.output_tokens, "cost": d.cost,
+             "request_id": d.request_id} for d in rows]
 
 
 @app.get("/reference/doc-types")
@@ -107,7 +148,11 @@ def list_rules():
 
 @app.post("/funds", response_model=s.FundOut, status_code=201)
 def create_fund(body: s.FundIn, db: Session = Depends(get_db), who: str = Depends(actor)):
-    data = body.model_dump(exclude={"members", "trustees"})
+    return _create_fund(body, db, who)
+
+
+def _create_fund(body: s.FundIn, db: Session, who: str, classification: str = "client") -> models.Fund:
+    data = {**body.model_dump(exclude={"members", "trustees"}), "data_classification": classification}
     fund = models.Fund(**data, trustees=[t.model_dump(mode="json") for t in body.trustees])
     fund.members = [models.Member(**m.model_dump()) for m in body.members]
     db.add(fund)
@@ -534,7 +579,9 @@ def seed_demo(db: Session = Depends(get_db), who: str = Depends(actor)):
     """Create the synthetic Harbourview fund, upload its documents and run the tests."""
     from ..synthetic import generator as g
 
-    fund = create_fund(s.FundIn(**g.FUND, members=[s.MemberIn(**m) for m in g.MEMBERS]), db, who)
+    fields = {k: v for k, v in g.FUND.items() if k != "data_classification"}
+    fund = _create_fund(s.FundIn(**fields, members=[s.MemberIn(**m) for m in g.MEMBERS]), db, who,
+                        classification=g.FUND["data_classification"])
     audit = create_audit(s.AuditIn(fund_id=fund.id, financial_year=g.FY), db, who)
     for name, data in g.documents():
         doc = ingest_mod.ingest(db, audit, name, data, "application/pdf", actor=who)

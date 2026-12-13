@@ -39,7 +39,9 @@ class FundIn(BaseModel):
     establishment_date: dt.date | None = None
     trustees: list[TrusteeIn] = []
     related_parties: list[str] = []
-    data_classification: Literal["synthetic", "client"] = "synthetic"
+    # Every fund created through the API is client data. "synthetic" is accepted only from the
+    # synthetic data generator (Demo), so real records can never be labelled synthetic.
+    data_classification: Literal["client"] = "client"
     members: list[MemberIn] = []
 
 
@@ -276,3 +278,14 @@ class LogOut(ORM):
     action: str
     detail: dict
     created_at: dt.datetime
+
+
+class ResearchIn(BaseModel):
+    """A research question, or regulatory text to summarise, that the auditor releases to Claude.
+
+    ``released`` is the auditor's statement that the text is non-confidential regulatory or
+    general research material and contains no client, member or fund information."""
+    purpose: Literal["research", "summary"] = "research"
+    text: str = Field(max_length=40_000)
+    released: bool = False
+    payload_sha256: str | None = None
