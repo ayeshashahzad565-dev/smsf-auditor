@@ -1,16 +1,15 @@
 """Retrieval over legislation, ATO guidance and auditing standards.
 
-Default backend is BM25, implemented here with no dependencies. Legal retrieval leans on
-exact tokens ("s66", "13.18AA", "4.09"), which keyword ranking handles well. Set
-RAG_BACKEND=chroma to add vector search (requires ``chromadb``); results from both are
-then merged.
+BM25, implemented here with no dependencies and no index on disk. Legal retrieval leans on
+exact tokens ("s66", "13.18AA", "4.09"), which keyword ranking handles well, and the
+corpus is small. (The optional ChromaDB vector store was removed: it added a dependency
+and a second copy of uploaded text on disk for no measured gain.)
 
 Citations come first from an exact match on the provision a rule tests, then from
 ranked search, so a finding about SISA s66 always cites s66.
 """
 from __future__ import annotations
 
-import logging
 import math
 import re
 import threading
@@ -20,7 +19,6 @@ from pathlib import Path
 
 from ..config import get_settings
 
-logger = logging.getLogger(__name__)
 
 STOPWORDS = set("a an and are as at be by for from has have in is it its of on or that the to was were will with "
                 "must not may can this which any other".split())
@@ -136,9 +134,8 @@ class BM25:
 
 
 class KnowledgeBase:
-    def __init__(self, knowledge_dir: Path, upload_dir: Path, backend: str = "bm25", chroma_dir: Path | None = None):
+    def __init__(self, knowledge_dir: Path, upload_dir: Path):
         self.knowledge_dir, self.upload_dir = knowledge_dir, upload_dir
-        self.backend, self.chroma_dir = backend, chroma_dir
         self._lock = threading.Lock()
         self.reload()
 
@@ -156,22 +153,6 @@ class KnowledgeBase:
                     passages.extend(chunk_text(path.read_text(encoding="utf-8"), ref, path.name, path.stem))
             self.passages = passages
             self._index = BM25([tokenize(f"{p.reference} {p.title} {' '.join(p.tags)} {p.text}") for p in passages])
-            self._chroma = self._build_chroma() if self.backend == "chroma" else None
-
-    def _build_chroma(self):
-        try:
-            import chromadb
-        except ImportError:
-            logger.warning("RAG_BACKEND=chroma but chromadb is not installed; using BM25 only.")
-            return None
-        client = chromadb.PersistentClient(path=str(self.chroma_dir))
-        col = client.get_or_create_collection("smsf_knowledge")
-        existing = set(col.get()["ids"])
-        new = [p for p in self.passages if p.id not in existing]
-        if new:
-            col.add(ids=[p.id for p in new], documents=[f"{p.title}\n{p.text}" for p in new],
-                    metadatas=[{"reference": p.reference} for p in new])
-        return col
 
     def by_reference(self, reference: str) -> list[Passage]:
         """Passages whose reference covers ``reference`` (e.g. 'SISA s66', 'SISR reg 13.14')."""
@@ -190,15 +171,7 @@ class KnowledgeBase:
     def search(self, query: str, k: int = 5) -> list[dict]:
         q = tokenize(query)
         scored = sorted(zip(self._index.scores(q), self.passages), key=lambda x: -x[0])
-        results = {p.id: (s, p) for s, p in scored[:k] if s > 0}
-        if self._chroma is not None:
-            hits = self._chroma.query(query_texts=[query], n_results=k)
-            by_id = {p.id: p for p in self.passages}
-            for pid, dist in zip(hits["ids"][0], hits["distances"][0]):
-                if pid in by_id and pid not in results:
-                    results[pid] = (1 / (1 + dist), by_id[pid])
-        ranked = sorted(results.values(), key=lambda x: -x[0])[:k]
-        return [p.as_citation(s) for s, p in ranked]
+        return [p.as_citation(s) for s, p in scored[:k] if s > 0]
 
     def citations_for(self, provisions: str | None, query: str, k: int = 3) -> list[dict]:
         """The tested provisions and the guidance linked to them; ranked search only when none match.
@@ -233,5 +206,5 @@ def get_kb() -> KnowledgeBase:
     global _kb
     if _kb is None:
         s = get_settings()
-        _kb = KnowledgeBase(s.knowledge_dir, s.storage_dir / "knowledge", s.rag_backend, s.chroma_dir)
+        _kb = KnowledgeBase(s.knowledge_dir, s.storage_dir / "knowledge")
     return _kb

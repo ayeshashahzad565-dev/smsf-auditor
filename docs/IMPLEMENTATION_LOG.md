@@ -146,3 +146,15 @@ backup and restore scripts stay in git history at that commit.
 - **Needs the Mac:** FileVault status, the USB stick and backup drive, `backup_setup.sh`,
   and the first restore drill on real hardware.
 - Gate: 88 passed, golden snapshot unchanged; typed API client regenerated, typecheck passes.
+
+## Step 5: Remove ChromaDB
+
+- `smsf_auditor/rag/knowledge.py`: the optional ChromaDB vector store is removed; retrieval
+  is BM25 only (the default all along, so citations and results are unchanged; the golden
+  snapshot confirms it). `RAG_BACKEND` / `CHROMA_DIR` settings and
+  `requirements-optional.txt` removed. `/health` still reports `rag_backend: "bm25"` so the
+  UIs need no change. An old `RAG_BACKEND=chroma` line in `.env` is now ignored.
+- **Manual (Mac):** if `data/chroma/` exists from earlier use of `RAG_BACKEND=chroma`, it
+  holds a second copy of uploaded knowledge text. It is not deleted automatically; delete it
+  once a backup exists (the BM25 index is rebuilt from `data/uploads/knowledge/` each start).
+- Gate: 88 passed, golden snapshot unchanged.

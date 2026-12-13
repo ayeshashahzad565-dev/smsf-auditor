@@ -27,8 +27,6 @@ class Settings(BaseSettings):
     # Generate AI explanations during a test run. Off: explain each finding when it is opened.
     explain_on_run: bool = True
 
-    rag_backend: str = "bm25"  # bm25 | chroma
-    chroma_dir: Path = ROOT_DIR / "data" / "chroma"
     knowledge_dir: Path = ROOT_DIR / "knowledge"
 
     # Encrypted backups (age). Only the public key (recipients file) is kept on this Mac.

@@ -79,7 +79,7 @@ def health():
             "explain_on_run": st.explain_on_run,
             "approved_rules": {"status": rules.status, "version": rules.version, "reviewed_by": rules.reviewed_by,
                                "reviewed_on": rules.reviewed_on, "in_prompts": rules.in_prompts},
-            "ocr_available": ocr_available(), "rag_backend": st.rag_backend,
+            "ocr_available": ocr_available(), "rag_backend": "bm25",
             "knowledge_passages": len(get_kb().passages)}
 
 
