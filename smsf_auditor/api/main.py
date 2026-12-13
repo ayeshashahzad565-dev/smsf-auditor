@@ -19,12 +19,14 @@ from ..ai.guardrails import approved_rules
 from ..ai.llm import get_llm
 from ..compliance.rules import RULES
 from ..config import get_settings
-from ..db import get_db, init_db
+from ..db import engine, get_db
 from ..documents import ingest as ingest_mod
 from ..documents.classify import DOC_TYPES
 from ..documents.extract import ocr_available
 from ..findings.engine import explain_one, run_audit
 from ..findings.summary import audit_summary
+from ..integrity import evidence_problems
+from ..migrate import ensure_ready
 from ..rag.knowledge import get_kb
 from . import schemas as s
 
@@ -33,7 +35,8 @@ MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
+    # Creates an empty database; refuses to start on an old schema or a failed integrity check.
+    ensure_ready(engine)
     get_settings().storage_dir.mkdir(parents=True, exist_ok=True)
     yield
 
@@ -307,6 +310,14 @@ def audit_log(audit_id: int, db: Session = Depends(get_db)):
     return db.scalars(q).all()
 
 
+@app.get("/audits/{audit_id}/integrity")
+def integrity(audit_id: int, db: Session = Depends(get_db)):
+    """Every document and page cited by a test result or active finding still exists, and each
+    stored file still matches the SHA-256 recorded at upload."""
+    problems = evidence_problems(db, _audit(db, audit_id))
+    return {"ok": not problems, "problems": problems}
+
+
 @app.post("/audits/{audit_id}/sign-off", response_model=s.AuditOut)
 def sign_off(audit_id: int, body: s.SignOffIn, db: Session = Depends(get_db), who: str = Depends(actor)):
     """Record the approved auditor's own opinions. The system checks readiness; it does not choose the opinion."""
@@ -327,6 +338,10 @@ def sign_off(audit_id: int, body: s.SignOffIn, db: Session = Depends(get_db), wh
         problems.append(f"{len(open_high)} high-severity finding(s) have not been reviewed.")
     if not audit.financials_confirmed:
         problems.append("Extracted financial statement figures have not been confirmed.")
+    broken = evidence_problems(db, audit)
+    if broken:
+        problems.append(f"{len(broken)} evidence reference(s) are broken (see Integrity); re-run the tests or "
+                        "restore the missing documents.")
     if problems:
         raise HTTPException(422, {"message": "Audit is not ready for sign-off.", "problems": problems})
     audit.auditor_name, audit.auditor_san = body.auditor_name, body.auditor_san

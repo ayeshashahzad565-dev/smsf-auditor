@@ -265,12 +265,15 @@ class Finding(Base):
 
 
 class AuditLogEntry(Base):
-    """Append-only trail of who (user, system or AI) did what, for ASA 230 documentation."""
+    """Append-only trail of who (user, system or AI) did what, for ASA 230 documentation.
+
+    Database triggers (migration 0002) refuse any update or delete, and the link to the
+    audit does not cascade: an audit with history cannot be deleted."""
 
     __tablename__ = "audit_log"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    audit_id: Mapped[int | None] = mapped_column(ForeignKey("audits.id", ondelete="CASCADE"))
+    audit_id: Mapped[int | None] = mapped_column(ForeignKey("audits.id"))
     actor: Mapped[str] = mapped_column(String(200))
     action: Mapped[str] = mapped_column(String(100))
     detail: Mapped[dict] = mapped_column(JSON, default=dict)

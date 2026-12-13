@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Back up, then stop the UI, API, local AI model and database (frees the Mac's memory).
+# Back up, then stop the UI, API and local AI model (frees the Mac's memory).
 # Usage: scripts/mac/stop.sh [--no-backup]
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 require_mac
 
-if [[ "${1:-}" != "--no-backup" ]]; then
-  "$ROOT/scripts/mac/backup.sh"
+if [[ "${1:-}" != "--no-backup" && -x "$ROOT/scripts/mac/backup.sh" ]]; then
+  "$ROOT/scripts/mac/backup.sh" --on-stop
 fi
 
 for name in ui api; do
@@ -23,7 +23,6 @@ for name in ui api; do
   fi
 done
 
-say "Stopping Ollama and Postgres"
+say "Stopping Ollama"
 brew services stop ollama >/dev/null || true
-brew services stop "$PG_FORMULA" >/dev/null || true
 say "Stopped."

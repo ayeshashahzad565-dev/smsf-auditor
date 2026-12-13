@@ -58,3 +58,48 @@ backup and restore scripts stay in git history at that commit.
   entry point, Next.js scripts, Streamlit config and Mac scripts bind 127.0.0.1, and
   non-loopback Ollama URLs run offline.
 - Gate: 59 passed, golden snapshot unchanged; web lint, typecheck and build pass.
+
+## Step 3 · SQLite hardening, migrations and PostgreSQL removal
+
+- `smsf_auditor/db.py`: SQLite only (any other `DATABASE_URL` is refused with instructions).
+  Every connection sets `foreign_keys=ON`, `journal_mode=WAL`, `synchronous=FULL`,
+  `busy_timeout=5000`. Constraint naming convention added for future batch migrations.
+- Alembic in `smsf_auditor/migrations`, batch mode on:
+  - `0001` baseline: the ten tables exactly as `create_all` built them;
+  - `0002` append-only audit trail: triggers refuse UPDATE and DELETE on `audit_log`, and its
+    link to `audits` no longer cascades (an audit with history cannot be deleted).
+- `smsf_auditor/migrate.py`: `ensure_ready` at API start-up creates an empty database
+  through the migrations, and refuses to start on a database that is behind, ahead of, or
+  older than the migrations, or that fails `integrity_check` / `foreign_key_check`.
+  `python -m smsf_auditor.migrate status | upgrade | adopt | check`. `create_all` is
+  retired: tests and the golden snapshot build their databases through the migrations.
+- `adopt` takes over a database built by the old `create_all` only if its tables, columns
+  and foreign keys match the baseline exactly, then upgrades it. **Verified on a copy of the
+  real pre-change SQLite file** (unnamed constraints): all rows kept (17 audit log entries
+  included), triggers added, `check` passes.
+- `smsf_auditor/integrity.py` and `GET /audits/{id}/integrity`: every document and page
+  cited by a test result or active finding must still exist, and each stored file must match
+  its SHA-256 from upload. **Sign-off is now refused while any evidence reference is broken**
+  (a new readiness condition; existing conditions unchanged).
+- Foreign keys are now enforced. Every delete path was exercised (each of the 14 synthetic
+  documents deleted in turn, then a re-run): no key errors, history kept.
+- PostgreSQL removed: `psycopg2-binary` replaced by `alembic` in `requirements.txt`;
+  Mac scripts no longer install, start or stop PostgreSQL; the `pg_dump` backup and
+  `pg_restore` scripts are removed (replaced in step 4).
+- **D1 safeguards**, because the Mac could not be checked from here:
+  - The app and `start.sh` refuse a `.env` that still points at PostgreSQL, so an empty
+    SQLite database is never used in place of existing data.
+  - `scripts/mac/check_postgres.sh`: the four read-only checks in one command, with a
+    verdict (nothing to copy / synthetic only / copy needed).
+  - `scripts/migrate_postgres_to_sqlite.py`: read-only on the source, refuses to overwrite a
+    target, copies the ten tables preserving ids, compares row counts and a SHA-256 of every
+    table, upgrades, re-verifies the audit log and runs the integrity checks.
+    **Verified** against a PostgreSQL 16 database populated by the pre-change code
+    (`a1bf06a`) with the synthetic fund plus a reviewed finding: all 10 tables matched
+    (19 audit log entries), the reviewer's name and notes survived, a re-run on SQLite gave
+    the same 42 results and no new findings, and the source was unchanged.
+- New `tests/test_database.py` (14 tests): connection settings, SQLite-only, migrations equal
+  the models, downgrade and upgrade, start-up refusals, adoption (and refusal of a differing
+  schema), append-only triggers, audit deletion blocked, foreign keys, every delete path,
+  evidence references (deleted document and tampered file) blocking sign-off.
+- Gate: 73 passed, golden snapshot unchanged; typed API client regenerated, typecheck passes.

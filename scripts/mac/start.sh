@@ -1,14 +1,30 @@
 #!/usr/bin/env bash
-# Start the database, local AI model, API and UI. Stop everything with scripts/mac/stop.sh.
+# Start the local AI model, API and UI. Stop everything with scripts/mac/stop.sh.
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 require_mac
+require_sqlite
 mkdir -p "$RUN_DIR" "$LOG_DIR"
 
-say "Starting Postgres and Ollama"
-brew services start "$PG_FORMULA" >/dev/null
+# Schema changes run only after a backup. A database from before migrations is adopted
+# only after its schema has been compared with the baseline.
+db_state="$("$PY" -m smsf_auditor.migrate status | sed -n 's/^database: \([a-z]*\).*/\1/p')"
+if [[ "$db_state" == "behind" || "$db_state" == "legacy" ]]; then
+  if [[ -x "$ROOT/scripts/mac/backup.sh" ]]; then
+    say "The database schema needs an update: backing up first"
+    "$ROOT/scripts/mac/backup.sh" --before-migration
+  fi
+  if [[ "$db_state" == "legacy" ]]; then
+    say "Adopting the existing database into migrations"
+    "$PY" -m smsf_auditor.migrate adopt
+  else
+    say "Updating the database schema"
+    "$PY" -m smsf_auditor.migrate upgrade
+  fi
+fi
+
+say "Starting Ollama"
 brew services start ollama >/dev/null
-wait_for "Postgres" 30 "$PG_BIN/pg_isready" -q -h localhost
 wait_for "Ollama" 30 ollama_up
 
 say "Loading $OLLAMA_MODEL into memory"
@@ -28,7 +44,7 @@ start_bg() {  # start_bg <name> <command...>
 
 say "Starting the API and the UI"
 start_bg api .venv/bin/uvicorn smsf_auditor.api.main:app --host "$HOST" --port "$API_PORT"
-wait_for "The API" 60 curl -sf "http://127.0.0.1:$API_PORT/health"
+wait_for "The API (see $LOG_DIR/api.log)" 60 curl -sf "http://127.0.0.1:$API_PORT/health"
 export API_URL="http://127.0.0.1:$API_PORT"
 if [[ "$UI" == "streamlit" ]]; then
   start_bg ui .venv/bin/streamlit run ui/app.py \
@@ -40,15 +56,13 @@ else
 fi
 
 say "Health check"
-curl -s "http://127.0.0.1:$API_PORT/health" | .venv/bin/python -c '
+curl -s "http://127.0.0.1:$API_PORT/health" | "$PY" -c '
 import json, sys
 h = json.load(sys.stdin)
 r = h["approved_rules"]
 print("  AI model for client data:", h["llm_for_client_data"])
 print("  Firm AI rules:", r["status"], "v" + str(r["version"]), "" if r["in_prompts"] else "(not used until approved)")'
 echo "  Free disk space: $(df -h "$ROOT" | awk 'NR==2 {print $4}')"
-last=$(ls -t "$BACKUP_DIR"/db-*.dump 2>/dev/null | head -1 || true)
-echo "  Last backup: ${last:-none yet}"
 assert_loopback_only "The API" "$API_PORT"
 assert_loopback_only "The UI" "$UI_PORT"
 assert_loopback_only "Ollama" 11434

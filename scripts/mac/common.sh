@@ -2,8 +2,6 @@
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
-PG_FORMULA="postgresql@16"
-DB_NAME="${DB_NAME:-smsf_auditor}"
 OLLAMA_MODEL="${OLLAMA_MODEL:-gemma4:e4b-it-qat}"
 # Keep backups off the Mac's own disk where possible: an encrypted external drive is best.
 BACKUP_DIR="${BACKUP_DIR:-$HOME/SMSF-Auditor-Backups}"
@@ -26,7 +24,21 @@ die() { printf '\033[31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 require_mac() {
   [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]] || die "These scripts are for Apple Silicon Macs."
   command -v brew >/dev/null || die "Homebrew is not installed. Install it from https://brew.sh, then re-run."
-  PG_BIN="$(brew --prefix "$PG_FORMULA")/bin"
+}
+
+PY="$ROOT/.venv/bin/python"
+
+# env_value <KEY>: the value of KEY in .env (empty when unset).
+env_value() { [[ -f "$ROOT/.env" ]] && sed -n "s/^$1=//p" "$ROOT/.env" | tail -1 || true; }
+
+# SQLite is the only database. An .env from the earlier PostgreSQL setup must be dealt with first.
+require_sqlite() {
+  local url; url="$(env_value DATABASE_URL)"
+  if [[ "$url" == postgres* ]]; then
+    die ".env still points at PostgreSQL ($url). SQLite is now the only database.
+  Run scripts/mac/check_postgres.sh: it reports whether that database holds audit records,
+  and how to copy them (docs/MAC_SETUP.md, 'Moving from PostgreSQL'). Nothing was changed."
+  fi
 }
 
 # wait_for <description> <seconds> <command...>
