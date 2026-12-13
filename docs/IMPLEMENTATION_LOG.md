@@ -242,3 +242,28 @@ backup and restore scripts stay in git history at that commit.
   of model and limits.
 - Gate: 120 passed, golden snapshot unchanged; typed API client regenerated; lint and
   typecheck pass.
+
+## Step 8: Excel exports (D5)
+
+- `smsf_auditor/reporting/excel.py` (OpenPyXL) and `GET /audits/{id}/exports/{kind}.xlsx`:
+  - **working-papers**: an index (ref, paper, objective, automated result, and blank
+    conclusion / prepared / reviewed columns) and one sheet per paper (A1 to E2) with its
+    objective, automated procedures, results and evidence, and shaded cells for the auditor's
+    conclusion and sign-off;
+  - **findings-register**: every finding (active first), with rule, provisions, severity,
+    kind, status, amount, evidence, citations, ACR screening, explanation and who wrote it,
+    auditor notes and review; plus the ACR screening summary;
+  - **financial-schedules**: bank lead schedule (per statement: opening, receipts, payments,
+    closing, difference), transactions, investments (reported against valuation), member
+    roll-forward, figures from the financial statements; a first sheet lists any documents
+    whose AI or OCR figures are still awaiting review.
+- Values, not formulas (a record of the last run that reads the same anywhere). Each
+  workbook is headed with the fund, year, time of the last run and, for the demo fund,
+  "SYNTHETIC DATA". Every export is in the audit trail with the file's SHA-256.
+- **Firm templates:** none were available in the repository. If `templates/excel/<kind>.xlsx`
+  (or `EXCEL_TEMPLATE_DIR`) exists, the export starts from it and keeps its sheets.
+- `openpyxl>=3.1` added to `requirements.txt`. UI: Excel buttons on Working papers & reports.
+- New `tests/test_excel_exports.py` (5 tests): sheets and rows match the working papers,
+  findings, transactions, assets and members from the API; statements agree in the lead
+  schedule; exports logged; unknown kind refused; a firm template is used when present.
+- Gate: 125 passed, golden snapshot unchanged; lint and typecheck pass.

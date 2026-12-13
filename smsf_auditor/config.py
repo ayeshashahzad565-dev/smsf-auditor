@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     explain_on_run: bool = True
 
     knowledge_dir: Path = ROOT_DIR / "knowledge"
+    # The firm's Excel templates, if any: <kind>.xlsx (working-papers, findings-register, financial-schedules).
+    excel_template_dir: Path = ROOT_DIR / "templates" / "excel"
 
     # Encrypted backups (age). Only the public key (recipients file) is kept on this Mac.
     backup_dir: Path = Path.home() / "SMSF-Auditor-Backups"

@@ -539,6 +539,25 @@ def report(audit_id: int, kind: str, db: Session = Depends(get_db), who: str = D
     return Response(content, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+@app.get("/audits/{audit_id}/exports/{kind}.xlsx")
+def excel_export(audit_id: int, kind: str, db: Session = Depends(get_db), who: str = Depends(actor)):
+    """Working papers, findings register or financial schedules as an Excel workbook (values as at the last run)."""
+    import hashlib
+
+    from ..reporting import excel
+
+    if kind not in excel.KINDS:
+        raise HTTPException(404, f"Unknown export. Use one of: {', '.join(excel.KINDS)}")
+    audit = _audit(db, audit_id)
+    content = excel.export(kind, audit, audit_summary(audit))
+    models.log(db, audit.id, who, "export.generated", kind=kind, format="xlsx",
+               sha256=hashlib.sha256(content).hexdigest())
+    db.commit()
+    name = f"{kind}_{audit.fund.name.replace(' ', '_')}_FY{audit.financial_year}.xlsx"
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 @app.get("/audits/{audit_id}/working-papers")
 def working_papers_json(audit_id: int, db: Session = Depends(get_db)):
     from ..workpapers.generator import build_working_papers

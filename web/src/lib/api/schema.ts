@@ -640,6 +640,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audits/{audit_id}/exports/{kind}.xlsx": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Excel Export
+         * @description Working papers, findings register or financial schedules as an Excel workbook (values as at the last run).
+         */
+        get: operations["excel_export_audits__audit_id__exports__kind__xlsx_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audits/{audit_id}/working-papers": {
         parameters: {
             query?: never;
@@ -2653,6 +2673,40 @@ export interface operations {
         };
     };
     report_audits__audit_id__reports__kind__pdf_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "x-user"?: string | null;
+            };
+            path: {
+                audit_id: number;
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    excel_export_audits__audit_id__exports__kind__xlsx_get: {
         parameters: {
             query?: never;
             header?: {

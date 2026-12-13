@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, FileText } from "lucide-react";
+import { Download, FileSpreadsheet, FileText } from "lucide-react";
 import { useState } from "react";
 import {
   Button, Card, Checkbox, Collapsible, ErrorBox, Label, Notice, PageHeader, PanelTitle, Spinner, Success, Table, Td, Th,
@@ -17,6 +17,30 @@ const REPORTS = [
   { kind: "management-letter", label: "Draft management letter", sub: "Matters for the trustees" },
   { kind: "working-papers", label: "Working paper pack", sub: "A1 to E2, evidence-linked" },
 ];
+
+const EXPORTS = [
+  { kind: "working-papers", label: "Working papers", sub: "Index and one sheet per paper, with conclusion cells" },
+  { kind: "findings-register", label: "Findings register", sub: "Every finding, its evidence, citations and review" },
+  { kind: "financial-schedules", label: "Financial schedules", sub: "Bank lead, transactions, investments, members" },
+];
+
+function ExportCard({ auditId, kind, label, sub }: { auditId: number; kind: string; label: string; sub: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  return (
+    <Card>
+      <FileSpreadsheet className="mb-3 h-6 w-6 text-accent" aria-hidden />
+      <div className="font-semibold">{label}</div>
+      <div className="mb-4 text-sm text-muted">{sub}</div>
+      <Button className="w-full" loading={busy} onClick={async () => {
+        setBusy(true); setError(null);
+        try { await download(`/audits/${auditId}/exports/${kind}.xlsx`, `${kind}.xlsx`); } catch (e) { setError(e); }
+        setBusy(false);
+      }}>{!busy && <Download className="h-4 w-4" />} {busy ? "Generating…" : "Download Excel"}</Button>
+      <ErrorBox error={error} />
+    </Card>
+  );
+}
 
 function ReportCard({ auditId, kind, label, sub }: { auditId: number; kind: string; label: string; sub: string }) {
   const [busy, setBusy] = useState(false);
@@ -135,6 +159,10 @@ export default function ReportsPage() {
       <Notice>Reports are drafts watermarked &ldquo;DRAFT - NOT AN AUDIT OPINION&rdquo; until the approved auditor records their own opinions below. The final report must be issued in the ATO approved form.</Notice>
       <div className="mb-7 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {REPORTS.map((r) => <ReportCard key={r.kind} auditId={id} {...r} />)}
+      </div>
+      <h2 className="mb-3 text-lg font-semibold">Excel exports</h2>
+      <div className="mb-7 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        {EXPORTS.map((r) => <ExportCard key={r.kind} auditId={id} {...r} />)}
       </div>
       <h2 className="mb-3 text-lg font-semibold">Working papers</h2>
       <WorkingPapersList auditId={id} />
