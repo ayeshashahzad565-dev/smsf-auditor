@@ -1,8 +1,10 @@
-"""Document ingestion: store, extract, classify, parse, persist.
+"""Document ingestion: store, extract, classify, parse, persist. Deterministic only.
 
-Deterministic parsers run first. If one finds nothing and an LLM is allowed for the
-fund's data classification, the LLM extracts the fields instead, and the document is
-marked ``parse_method="llm"`` so the UI asks the auditor to check the figures.
+Figures read from a text layer or CSV by the deterministic parsers are used at once.
+Figures that came from OCR, or that a model proposed (``smsf_auditor.ai.assist`` calls
+``propose_extraction`` after this module has finished), are held as a proposal: they are
+not turned into transactions, assets or reported figures, the tests do not see them, and
+sign-off is refused until the auditor accepts, corrects or rejects them (``review_extraction``).
 """
 from __future__ import annotations
 
@@ -15,8 +17,6 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from .. import models
-from ..ai.llm import get_llm
-from ..ai.tasks import extract_structured
 from ..config import get_settings
 from ..financial.categorise import categorise, extract_counterparty
 from ..storage import record, resolve
@@ -25,6 +25,19 @@ from . import classify, extract, parsers
 
 class DuplicateDocument(ValueError):
     pass
+
+
+class ReviewError(ValueError):
+    pass
+
+
+REVIEW_EXTRACTION = {"ocr", "mixed"}  # extraction methods whose figures need the auditor's review
+AWAITING_REVIEW = {"pending", "unverified"}
+NOT_USABLE = {"pending", "rejected"}  # held or refused: the tests must not see these figures
+
+
+def figures_usable(doc: models.Document) -> bool:
+    return doc.extraction_review not in NOT_USABLE
 
 
 def jsonable(value):
@@ -59,18 +72,17 @@ def ingest(db: Session, audit: models.Audit, filename: str, data: bytes, content
         raise DuplicateDocument(f"'{filename}' has already been uploaded to this audit.")
     path = _store(audit, filename, data, sha)
     extracted = extract.extract(data, filename, content_type)
-    llm = get_llm(audit.fund.data_classification)
     if doc_type:
         method = "manual"
     else:
-        doc_type, method = classify.classify(extracted.text, filename, llm)
+        doc_type, method = classify.classify(extracted.text, filename)
     doc = models.Document(audit_id=audit.id, filename=filename, content_type=content_type, sha256=sha,
                           storage_path=record(path), doc_type=doc_type, classification_method=method,
                           page_count=len(extracted.pages), extraction_method=extracted.method,
                           pages=[p.text for p in extracted.pages])
     db.add(doc)
     db.flush()
-    _parse_into(db, audit, doc, extracted, llm)
+    _parse_into(db, audit, doc, extracted)
     models.log(db, audit.id, actor, "document.uploaded", document_id=doc.id, filename=filename, doc_type=doc_type,
                classification=method, extraction=extracted.method, parse=doc.parse_method, sha256=sha)
     db.commit()
@@ -78,15 +90,19 @@ def ingest(db: Session, audit: models.Audit, filename: str, data: bytes, content
     return doc
 
 
-def reprocess(db: Session, audit: models.Audit, doc: models.Document, doc_type: str, actor: str = "user") -> models.Document:
-    """Re-parse a document as ``doc_type`` (used when the auditor corrects a classification)."""
-    remove_derived(db, audit, doc)
+def reprocess(db: Session, audit: models.Audit, doc: models.Document, doc_type: str, actor: str = "user",
+              method: str = "manual") -> models.Document:
+    """Re-parse a document as ``doc_type`` (the auditor's correction, or a model's suggestion
+    for a document the keyword rules could not place, ``method="llm"``)."""
+    if doc.extraction_review != "pending":
+        remove_derived(db, audit, doc)
     data = resolve(doc.storage_path).read_bytes()
     extracted = extract.extract(data, doc.filename, doc.content_type)
     old = doc.doc_type
-    doc.doc_type, doc.classification_method = doc_type, "manual"
-    _parse_into(db, audit, doc, extracted, get_llm(audit.fund.data_classification))
-    models.log(db, audit.id, actor, "document.reclassified", document_id=doc.id, old=old, new=doc_type)
+    doc.doc_type, doc.classification_method = doc_type, method
+    _parse_into(db, audit, doc, extracted)
+    models.log(db, audit.id, actor, "document.reclassified", document_id=doc.id, old=old, new=doc_type,
+               method=method)
     db.commit()
     db.refresh(audit)
     return doc
@@ -107,21 +123,105 @@ def remove_derived(db: Session, audit: models.Audit, doc: models.Document) -> No
     db.expire(audit)
 
 
-def _parse_into(db, audit, doc, extracted, llm) -> None:
+def _parse_into(db, audit, doc, extracted) -> None:
     result = parsers.parse(doc.doc_type, extracted)
-    data, method, messages = result.data, "deterministic", list(result.messages)
-    if result.empty and llm.available and doc.doc_type in parsers.PARSERS:
-        text = "\n".join(f"=== Page {p.number} ===\n{p.text}" for p in extracted.pages)
-        llm_data = extract_structured(llm, doc.doc_type, text)
-        if llm_data:
-            data, method = llm_data, "llm"
-            messages.append(f"Extracted by {llm.name}; figures should be checked against the document.")
-    if not data or (result.empty and method != "llm"):
-        method = "none" if doc.doc_type in parsers.PARSERS else None
-        if doc.doc_type in parsers.PARSERS:
-            messages.append("No structured data could be extracted. Check the document or classification.")
+    data, messages = result.data, list(result.messages)
+    parsed = doc.doc_type in parsers.PARSERS
+    if parsed and result.empty:
+        method = "none"
+        messages.append("No structured data could be extracted. Check the document or classification.")
+    else:
+        method = "deterministic" if parsed else None
     doc.extracted, doc.parse_method, doc.parse_messages = jsonable(data or {}), method, messages
+    doc.extraction_proposed = None
+    doc.extraction_reviewed_by = doc.extraction_reviewed_at = doc.extraction_review_note = None
+    if method == "deterministic" and extracted.method in REVIEW_EXTRACTION:
+        doc.extraction_review = "pending"
+        doc.extraction_proposed = doc.extracted
+        messages.append("Read by OCR: these figures are held, and not used by the tests, until the auditor "
+                        "accepts or corrects them.")
+        doc.parse_messages = messages
+        return
+    doc.extraction_review = None
     apply_extracted(db, audit, doc)
+
+
+def propose_extraction(db: Session, audit: models.Audit, doc: models.Document, data: dict, source: str,
+                       actor: str = "user") -> None:
+    """Store figures a model read from a document the parsers could not read. Held, never applied here."""
+    doc.extracted = doc.extraction_proposed = jsonable(data)
+    doc.parse_method, doc.extraction_review = "llm", "pending"
+    doc.parse_messages = [*(m for m in (doc.parse_messages or []) if not m.startswith("No structured data")),
+                          f"Extracted by {source}; figures should be checked against the document. They are held, "
+                          "and not used by the tests, until the auditor accepts or corrects them."]
+    models.log(db, audit.id, actor, "document.extraction_proposed", document_id=doc.id, source=source,
+               sha256=_json_sha(doc.extracted))
+
+
+def _json_sha(value) -> str:
+    import json
+
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def control_totals(doc: models.Document) -> dict:
+    """For a bank statement: opening balance + transactions = closing balance?"""
+    ex = doc.extracted or {}
+    if doc.doc_type != "bank_statement":
+        return {"applicable": False}
+    txns = [t for t in ex.get("transactions") or [] if t.get("amount") is not None]
+    total = round(sum(float(t["amount"]) for t in txns), 2)
+    ob, cb = ex.get("opening_balance"), ex.get("closing_balance")
+    out = {"applicable": True, "transactions": len(txns), "net_movement": total, "opening_balance": ob,
+           "closing_balance": cb, "difference": None, "agrees": False}
+    if ob is not None and cb is not None:
+        out["difference"] = round(float(ob) + total - float(cb), 2)
+        out["agrees"] = abs(out["difference"]) < 0.005
+    return out
+
+
+def review_extraction(db: Session, audit: models.Audit, doc: models.Document, decision: str, actor: str,
+                      corrected: dict | None = None, note: str | None = None) -> models.Document:
+    """The auditor's decision on held figures: accept, correct (with the figures as they should be) or reject.
+
+    A bank statement is accepted in bulk only when its control totals agree; otherwise the
+    auditor must say why in ``note``, or correct it."""
+    if doc.extraction_review not in AWAITING_REVIEW:
+        raise ReviewError("This document has no figures awaiting review.")
+    note = (note or "").strip() or None
+    legacy = doc.extraction_review == "unverified"  # figures already applied before review existed
+    proposed = doc.extraction_proposed or doc.extracted
+    if decision == "accept":
+        totals = control_totals(doc)
+        if totals["applicable"] and not totals["agrees"] and not note:
+            raise ReviewError("The control totals do not agree (opening balance + transactions does not equal the "
+                              "closing balance). Correct the figures, or give a note explaining why you accept them.")
+        if not legacy:
+            apply_extracted(db, audit, doc)
+        doc.extraction_review = "accepted"
+    elif decision == "correct":
+        if not isinstance(corrected, dict) or not corrected:
+            raise ReviewError("Give the corrected figures.")
+        if legacy:
+            remove_derived(db, audit, doc)
+        doc.extracted = jsonable(corrected)
+        apply_extracted(db, audit, doc)
+        doc.extraction_review = "corrected"
+    elif decision == "reject":
+        if legacy:
+            remove_derived(db, audit, doc)
+        doc.extraction_review = "rejected"
+    else:
+        raise ReviewError("decision must be accept, correct or reject")
+    doc.extraction_proposed = proposed
+    doc.extraction_reviewed_by, doc.extraction_reviewed_at = actor, dt.datetime.now(dt.timezone.utc)
+    doc.extraction_review_note = note
+    models.log(db, audit.id, actor, f"document.extraction_{doc.extraction_review}", document_id=doc.id,
+               filename=doc.filename, proposed_sha256=_json_sha(proposed), final_sha256=_json_sha(doc.extracted),
+               control_totals=control_totals(doc), note=note, parse=doc.parse_method)
+    db.commit()
+    db.refresh(audit)
+    return doc
 
 
 def apply_extracted(db: Session, audit: models.Audit, doc: models.Document) -> None:
@@ -194,7 +294,8 @@ def _similar(a: str, b: str) -> float:
 
 def link_valuations(db: Session, audit: models.Audit) -> None:
     """Attach each valuation report to the asset it values (best name match)."""
-    vals = [d for d in audit.documents if d.doc_type == "valuation_report" and (d.extracted or {}).get("asset_name")]
+    vals = [d for d in audit.documents if d.doc_type == "valuation_report" and figures_usable(d)
+            and (d.extracted or {}).get("asset_name")]
     for v in vals:
         ex = v.extracted
         candidates = [a for a in audit.assets if a.asset_class in {"property", "collectable", "unlisted", "other"}]

@@ -114,6 +114,11 @@ class AuditContext:
         return next((b for b in self.member_balances if b.member_id == member.id), None)
 
 
+# Documents whose figures are held for review (D3) or were rejected: the tests do not see them.
+# (Transactions and assets are only made from a document's figures once they are accepted.)
+HELD = {"pending", "rejected"}
+
+
 def build_context(db: Session, audit: models.Audit) -> AuditContext:
     fy_start, fy_end = fy_bounds(audit.financial_year)
     fund = audit.fund
@@ -125,7 +130,7 @@ def build_context(db: Session, audit: models.Audit) -> AuditContext:
     txns = pd.DataFrame(rows, columns=["id", "document_id", "page", "date", "description", "amount", "balance",
                                        "category", "counterparty", "account_number"])
     ctx = AuditContext(audit=audit, fund=fund, members=list(fund.members), member_balances=list(audit.member_balances),
-                       documents=list(audit.documents), assets=list(audit.assets), txns=txns,
+                       documents=[d for d in audit.documents if d.extraction_review not in HELD], assets=list(audit.assets), txns=txns,
                        thresholds=thresholds_for(audit.financial_year), fy_start=fy_start, fy_end=fy_end)
     if not txns.empty:
         related = ctx.related_names

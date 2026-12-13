@@ -206,7 +206,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Run Tests */
+        /**
+         * Run Tests
+         * @description Run the deterministic tests (committed first), then, if ``explain`` (default
+         *     ``EXPLAIN_ON_RUN``), let the model rewrite the explanation text of new or changed findings.
+         */
         post: operations["run_tests_audits__audit_id__run_post"];
         delete?: never;
         options?: never;
@@ -509,6 +513,30 @@ export interface paths {
         put?: never;
         /** Reclassify */
         post: operations["reclassify_documents__doc_id__reclassify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/documents/{doc_id}/extraction-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Extraction Review
+         * @description Figures read by AI or OCR, as proposed, with the bank statement control totals.
+         */
+        get: operations["extraction_review_documents__doc_id__extraction_review_get"];
+        put?: never;
+        /**
+         * Review Extraction
+         * @description Accept, correct or reject figures read by AI or OCR. Recorded in the audit trail.
+         */
+        post: operations["review_extraction_documents__doc_id__extraction_review_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -858,6 +886,12 @@ export interface components {
              * Format: date-time
              */
             uploaded_at: string;
+            /** Extraction Review */
+            extraction_review?: string | null;
+            /** Extraction Reviewed By */
+            extraction_reviewed_by?: string | null;
+            /** Extraction Reviewed At */
+            extraction_reviewed_at?: string | null;
             /** Extracted */
             extracted: {
                 [key: string]: unknown;
@@ -892,6 +926,58 @@ export interface components {
              * Format: date-time
              */
             uploaded_at: string;
+            /** Extraction Review */
+            extraction_review?: string | null;
+            /** Extraction Reviewed By */
+            extraction_reviewed_by?: string | null;
+            /** Extraction Reviewed At */
+            extraction_reviewed_at?: string | null;
+        };
+        /**
+         * ExtractionReviewIn
+         * @description accept | correct (give ``figures``, the extracted fields as they should be) | reject.
+         */
+        ExtractionReviewIn: {
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "accept" | "correct" | "reject";
+            /** Figures */
+            figures?: {
+                [key: string]: unknown;
+            } | null;
+            /** Note */
+            note?: string | null;
+        };
+        /** ExtractionReviewOut */
+        ExtractionReviewOut: {
+            /** Document Id */
+            document_id: number;
+            /** Status */
+            status: string | null;
+            /** Parse Method */
+            parse_method: string | null;
+            /** Extraction Method */
+            extraction_method: string | null;
+            /** Figures */
+            figures: {
+                [key: string]: unknown;
+            };
+            /** Proposed */
+            proposed: {
+                [key: string]: unknown;
+            } | null;
+            /** Control Totals */
+            control_totals: {
+                [key: string]: unknown;
+            };
+            /** Reviewed By */
+            reviewed_by: string | null;
+            /** Reviewed At */
+            reviewed_at: string | null;
+            /** Note */
+            note: string | null;
         };
         /**
          * FinancialsPatch
@@ -2252,6 +2338,74 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ReclassifyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extraction_review_documents__doc_id__extraction_review_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                doc_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtractionReviewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_extraction_documents__doc_id__extraction_review_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "x-user"?: string | null;
+            };
+            path: {
+                doc_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExtractionReviewIn"];
             };
         };
         responses: {

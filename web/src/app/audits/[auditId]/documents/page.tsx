@@ -8,7 +8,10 @@ import {
 import { API_BASE } from "@/lib/api/client";
 import { useAuditId } from "@/lib/current";
 import { dateTime } from "@/lib/format";
-import { useDeleteDocument, useDocTypes, useDocument, useDocuments, useReclassify, useUploadDocument } from "@/lib/hooks";
+import {
+  useDeleteDocument, useDocTypes, useDocument, useDocuments, useExtractionReview, useReclassify, useReviewExtraction,
+  useUploadDocument,
+} from "@/lib/hooks";
 import { STATUS } from "@/lib/theme";
 
 const ACCEPT = ".pdf,.png,.jpg,.jpeg,.tif,.tiff,.csv,.txt";
@@ -84,6 +87,83 @@ function Uploader({ auditId, types }: { auditId: number; types: Record<string, s
   );
 }
 
+const AWAITING = new Set(["pending", "unverified"]);
+const REVIEW_LABEL: Record<string, string> = {
+  pending: "Held for review", unverified: "Unverified (read before review existed)", accepted: "Accepted",
+  corrected: "Corrected", rejected: "Rejected",
+};
+
+function money(v: unknown) {
+  return typeof v === "number" ? v.toLocaleString("en-AU", { style: "currency", currency: "AUD" }) : "n/a";
+}
+
+/** Figures read by AI or OCR are held until the auditor accepts, corrects or rejects them (D3). */
+function ExtractionReview({ auditId, docId, status }: { auditId: number; docId: number; status: string }) {
+  const awaiting = AWAITING.has(status);
+  const { data: r } = useExtractionReview(docId, true);
+  const review = useReviewExtraction(auditId);
+  const [note, setNote] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [parseError, setParseError] = useState<string | null>(null);
+  if (!r) return null;
+  const ct = r.control_totals as Record<string, unknown>;
+
+  const submitCorrection = () => {
+    try {
+      const figures = JSON.parse(draft) as Record<string, unknown>;
+      setParseError(null);
+      review.mutate({ docId, decision: "correct", figures, note }, { onSuccess: () => setEditing(false) });
+    } catch {
+      setParseError("The corrected figures are not valid JSON.");
+    }
+  };
+
+  return (
+    <div className="mb-4 rounded-xl border border-line bg-card-2 p-4 text-sm">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <Chip label={REVIEW_LABEL[status] ?? status} color={awaiting ? STATUS.warning : STATUS.good} />
+        <span className="text-muted">
+          {r.parse_method === "llm" ? "Figures proposed by the AI model" : "Figures read by OCR"}
+          {awaiting ? ": not used by the tests until you accept or correct them." : ""}
+          {r.reviewed_by ? ` Reviewed by ${r.reviewed_by}${r.reviewed_at ? ` on ${dateTime(r.reviewed_at)}` : ""}.` : ""}
+        </span>
+      </div>
+      {Boolean(ct.applicable) && (
+        <div className={cx("mb-3", ct.agrees ? "text-[#9fe3ac]" : "text-[#ffb4b4]")}>
+          Control totals: opening {money(ct.opening_balance)} + {String(ct.transactions)} transaction(s) {money(ct.net_movement)}
+          {" "}= closing {money(ct.closing_balance)}?{" "}
+          {ct.agrees ? "Agrees." : `Difference ${money(ct.difference)}: correct the figures, or explain in the note.`}
+        </div>
+      )}
+      {r.note && <div className="mb-3 text-muted">Note: {r.note}</div>}
+      {awaiting && (
+        <>
+          <label className="mb-3 block"><Label>Note (recorded in the audit trail)</Label>
+            <input className="field" value={note} onChange={(e) => setNote(e.target.value)}
+              placeholder="e.g. Agreed each line to the original" /></label>
+          {editing && (
+            <label className="mb-3 block"><Label>Corrected figures (JSON)</Label>
+              <textarea className="field h-64 font-mono text-xs" value={draft} onChange={(e) => setDraft(e.target.value)} /></label>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {!editing && <Button variant="primary" loading={review.isPending}
+              onClick={() => review.mutate({ docId, decision: "accept", note })}>Accept figures</Button>}
+            {!editing && <Button onClick={() => { setDraft(JSON.stringify(r.figures, null, 2)); setEditing(true); }}>Correct…</Button>}
+            {editing && <Button variant="primary" loading={review.isPending} onClick={submitCorrection}>Save corrected figures</Button>}
+            {editing && <Button onClick={() => setEditing(false)}>Cancel</Button>}
+            <Button variant="danger" loading={review.isPending}
+              onClick={() => { if (confirm("Reject these figures? They will not be used.")) review.mutate({ docId, decision: "reject", note }); }}>
+              Reject</Button>
+          </div>
+          {parseError && <div className="mt-2 text-[#ffb4b4]">{parseError}</div>}
+          <div className="mt-2"><ErrorBox error={review.error} /></div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function DocumentDetailPanel({ auditId, docId, types, onDeleted }: {
   auditId: number; docId: number; types: Record<string, string>; onDeleted: () => void;
 }) {
@@ -110,6 +190,7 @@ function DocumentDetailPanel({ auditId, docId, types, onDeleted }: {
           {(d.parse_messages as string[]).map((m, i) => <li key={i}>{m}</li>)}
         </ul>
       )}
+      {d.extraction_review && <ExtractionReview auditId={auditId} docId={d.id} status={d.extraction_review} />}
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <label className="w-72"><Label>Correct the classification</Label>
           <select className="field" value={chosen} onChange={(e) => setNewType(e.target.value)}>
@@ -164,7 +245,7 @@ export default function DocumentsPage() {
   if (isLoading || !types) return <Spinner />;
   if (error) return <ErrorBox error={error} />;
   const current = selected ?? docs?.[0]?.id ?? null;
-  const llmCount = docs?.filter((d) => d.parse_method === "llm").length ?? 0;
+  const heldCount = docs?.filter((d) => AWAITING.has(d.extraction_review ?? "")).length ?? 0;
 
   return (
     <>
@@ -172,7 +253,8 @@ export default function DocumentsPage() {
       <Uploader auditId={id} types={types} />
       {!docs?.length ? <Empty>No documents yet.</Empty> : (
         <>
-          {llmCount > 0 && <Notice>{llmCount} document(s) were read by the AI model. Check their figures against the original.</Notice>}
+          {heldCount > 0 && <Notice>{heldCount} document(s) have figures read by AI or OCR. They are not used by the tests,
+            and the audit cannot be signed off, until you accept, correct or reject them.</Notice>}
           <div className="grid gap-5 2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
             <Table className="max-h-[820px] self-start">
               <thead><tr><Th>File</Th><Th>Type</Th><Th>Pages</Th><Th>Read by</Th><Th>Uploaded</Th></tr></thead>
@@ -183,7 +265,9 @@ export default function DocumentsPage() {
                     <Td className="font-medium">{d.filename}</Td>
                     <Td>{types[d.doc_type] ?? d.doc_type}<div className="text-xs text-muted">{d.classification_method}</div></Td>
                     <Td>{d.page_count}</Td>
-                    <Td>{d.parse_method === "llm" ? <Chip label="AI: check" color={STATUS.warning} /> : <span className="text-muted">{d.parse_method}</span>}</Td>
+                    <Td>{AWAITING.has(d.extraction_review ?? "")
+                      ? <Chip label={d.parse_method === "llm" ? "AI: review" : "OCR: review"} color={STATUS.warning} />
+                      : <span className="text-muted">{d.parse_method}{d.extraction_review ? ` · ${d.extraction_review}` : ""}</span>}</Td>
                     <Td className="text-muted">{dateTime(d.uploaded_at)}</Td>
                   </tr>
                 ))}

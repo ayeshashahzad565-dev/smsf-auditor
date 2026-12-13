@@ -49,6 +49,13 @@ export const useDocument = (docId: number | null) =>
     enabled: docId != null,
   });
 
+export const useExtractionReview = (docId: number, enabled: boolean) =>
+  useQuery({
+    queryKey: ["document", docId, "extraction-review"],
+    queryFn: () => unwrap(api.GET("/documents/{doc_id}/extraction-review", { params: { path: { doc_id: docId } } })),
+    enabled,
+  });
+
 export const useTransactions = (id: number) =>
   useQuery({ queryKey: ["audit", id, "transactions"],
     queryFn: () => unwrap(api.GET("/audits/{audit_id}/transactions", path(id))) });
@@ -193,6 +200,22 @@ export function useReclassify(auditId: number) {
     mutationFn: ({ docId, docType }: { docId: number; docType: string }) =>
       unwrap(api.POST("/documents/{doc_id}/reclassify", { params: { path: { doc_id: docId } },
         body: { doc_type: docType } })),
+    onSuccess: (_d, v) => {
+      refresh(auditId);
+      qc.invalidateQueries({ queryKey: ["document", v.docId] });
+    },
+  });
+}
+
+export function useReviewExtraction(auditId: number) {
+  const refresh = useRefresh();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ docId, decision, figures, note }: {
+      docId: number; decision: "accept" | "correct" | "reject"; figures?: Record<string, unknown>; note?: string;
+    }) =>
+      unwrap(api.POST("/documents/{doc_id}/extraction-review", { params: { path: { doc_id: docId } },
+        body: { decision, figures: figures ?? null, note: note || null } })),
     onSuccess: (_d, v) => {
       refresh(auditId);
       qc.invalidateQueries({ queryKey: ["document", v.docId] });

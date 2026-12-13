@@ -87,7 +87,8 @@ def audit_summary(audit: models.Audit) -> dict:
                       "missing_types": [t for t in EXPECTED_DOC_TYPES if t not in present],
                       "evidence_coverage": round(sum(1 for t in EXPECTED_DOC_TYPES if t in present)
                                                  / len(EXPECTED_DOC_TYPES), 3),
-                      "needs_confirmation": sum(1 for d in audit.documents if d.parse_method == "llm")},
+                      "needs_confirmation": sum(1 for d in audit.documents
+                                                if d.extraction_review in {"pending", "unverified"})},
         "financials": {"total_assets": total_assets,
                        "net_assets": (fin.get("net_assets") or {}).get("current"),
                        "performance_materiality": round(abs((fin.get("net_assets") or {}).get("current") or 0)

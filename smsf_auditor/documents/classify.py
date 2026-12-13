@@ -60,14 +60,12 @@ def classify_by_rules(text: str, filename: str = "") -> tuple[str, int]:
     return (best, scores[best]) if scores[best] > 0 else ("unknown", 0)
 
 
-def classify(text: str, filename: str = "", llm=None) -> tuple[str, str]:
-    """Return (doc_type, method). ``llm`` is an optional ``LLMClient``."""
-    doc_type, score = classify_by_rules(text, filename)
-    if score >= CONFIDENT_SCORE or llm is None or not llm.available:
-        return doc_type, "rules"
-    from ..ai.tasks import classify_document
-
-    llm_type = classify_document(llm, text, list(DOC_TYPES))
-    if llm_type in DOC_TYPES and llm_type != "unknown":
-        return llm_type, "llm"
+def classify(text: str, filename: str = "") -> tuple[str, str]:
+    """Return (doc_type, method) from the keyword rules. A model may suggest a type afterwards
+    for a low-scoring document (``smsf_auditor.ai.assist``); the auditor can always correct it."""
+    doc_type, _score = classify_by_rules(text, filename)
     return doc_type, "rules"
+
+
+def is_confident(text: str, filename: str = "") -> bool:
+    return classify_by_rules(text, filename)[1] >= CONFIDENT_SCORE

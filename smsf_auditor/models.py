@@ -146,6 +146,14 @@ class Document(Base):
     extracted: Mapped[dict] = mapped_column(JSON, default=dict)  # structured fields
     parse_method: Mapped[str | None] = mapped_column(String(20))  # deterministic | llm | none
     parse_messages: Mapped[list] = mapped_column(JSON, default=list)
+    # Figures read by AI or OCR are provisional (D3): None = not needed (deterministic parse of a
+    # text layer or CSV) | pending (held: not used by the tests) | accepted | corrected | rejected |
+    # unverified (applied before this review step existed; blocks sign-off until reviewed).
+    extraction_review: Mapped[str | None] = mapped_column(String(20))
+    extraction_proposed: Mapped[dict | None] = mapped_column(JSON)  # the proposal as first read, kept as evidence
+    extraction_reviewed_by: Mapped[str | None] = mapped_column(String(200))
+    extraction_reviewed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    extraction_review_note: Mapped[str | None] = mapped_column(Text)
     uploaded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     audit: Mapped[Audit] = relationship(back_populates="documents")

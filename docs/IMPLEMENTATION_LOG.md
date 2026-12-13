@@ -158,3 +158,41 @@ backup and restore scripts stay in git history at that commit.
   holds a second copy of uploaded knowledge text. It is not deleted automatically; delete it
   once a backup exists (the BM25 index is rebuilt from `data/uploads/knowledge/` each start).
 - Gate: 88 passed, golden snapshot unchanged.
+
+## Step 6: AI separated from the audit engine; AI and OCR figures held for review (D3)
+
+- **Engine has no AI.** `findings/engine.py`, `documents/ingest.py` and `documents/classify.py`
+  no longer import the AI package. The engine writes the deterministic template explanation
+  (moved to `findings/templates.py`) for new or changed findings and commits its results.
+- **`smsf_auditor/ai/assist.py`** is called by the API *after* the engine has committed:
+  - `explain_findings` / `explain_one`: rewrite only `ai_explanation` / `ai_provider`;
+  - `after_upload`: a type suggestion for a document the keyword rules could not place
+    (then parsed deterministically, shown as classified by AI), and proposed figures for a
+    document the parsers could not read.
+  It never sets an outcome, a finding, its status, kind or severity, or the ACR screening.
+- **D3: figures held until the auditor reviews them.** Migration `0003` adds
+  `extraction_review` and its reviewer, time, note and the original proposal to `documents`.
+  - A model's proposal, and anything parsed from OCR text, is `pending`: no transactions,
+    assets or reported figures are made from it, and the tests do not see the document.
+  - `GET/POST /documents/{id}/extraction-review`: accept, correct (with the figures as they
+    should be; the original proposal is kept) or reject. Each decision is in the audit trail
+    with SHA-256 of the proposed and final figures.
+  - **Bank statements** can be accepted in bulk only when opening balance + transactions =
+    closing balance; otherwise the auditor corrects them or gives a reason.
+  - **Sign-off is refused** while any document is `pending` or `unverified`.
+  - **Existing data:** documents already parsed by a model or read by OCR are marked
+    `unverified`. Their transactions and assets are left as they are (they may carry the
+    auditor's edits), so existing results do not change; sign-off waits for the review, and
+    a rejection removes what was made from them.
+- Opinion screening tightened: short forms ("This is compliant.", "No contravention.",
+  "Close this finding") are now removed from model text too (found by the new tests).
+- UI: the documents page shows held figures, control totals, and accept / correct / reject.
+- New `tests/test_ai_separation.py` (10 tests): the engine cannot import the AI or any model
+  client (AST scan, with a check that the scan sees relative imports); a model that claims
+  compliance changes no outcome, finding, status, severity or ACR screening; held figures
+  are invisible to the tests and block sign-off; control totals gate bulk acceptance;
+  correct and reject; OCR figures are held; the migration marks earlier AI/OCR documents
+  unverified without removing anything. `test_llm_fallback_extraction_for_unrecognised_layout`
+  now asserts the figures are held, then accepted (same figures and category as before).
+- Gate: 100 passed, golden snapshot unchanged; typed API client regenerated; lint and
+  typecheck pass.

@@ -6,11 +6,10 @@ import httpx
 import pytest
 
 from smsf_auditor import models
-from smsf_auditor.ai import guardrails, llm as llm_mod
+from smsf_auditor.ai import assist, guardrails, llm as llm_mod
 from smsf_auditor.ai.llm import OfflineClient, OllamaClient, get_llm, is_local_endpoint
 from smsf_auditor.config import get_settings
 from smsf_auditor.db import SessionLocal
-from smsf_auditor.findings import engine
 
 
 @pytest.mark.parametrize("url,expected", [
@@ -121,7 +120,7 @@ def test_on_demand_and_cached_explanations(client, monkeypatch):
     assert findings and all(f["ai_provider"] == "template" for f in findings)
 
     fake = SlowFakeLLM()
-    monkeypatch.setattr(engine, "get_llm", lambda classification: fake)
+    monkeypatch.setattr(assist, "get_llm", lambda classification: fake)
     r = client.post(f"/findings/{findings[0]['id']}/explain")
     assert r.status_code == 200 and r.json()["ai_provider"] == "fake-local"
     assert fake.calls == 1
@@ -162,6 +161,6 @@ def test_explanations_run_in_parallel(monkeypatch):
 
     items = [models.Finding(fingerprint=str(i), rule_id="R", module="compliance", part="B", title="t",
                             severity="low", description="d", citations=[]) for i in range(6)]
-    engine.explain_findings(Concurrent(), items)
+    assist._explain(Concurrent(), items)
     assert peak == 3
     assert all(f.ai_provider == "c" for f in items)

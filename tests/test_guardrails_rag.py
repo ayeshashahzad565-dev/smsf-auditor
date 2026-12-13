@@ -28,3 +28,10 @@ def test_citations_lead_with_tested_provision():
         cites = kb.citations_for(prov, "test query")
         assert cites and cites[0]["reference"] == prov
     assert kb.by_reference("SISR reg 13.14")[0].reference.startswith("SISR reg 13.12")
+
+
+def test_short_opinion_forms_are_screened():
+    out, removed = screen("This is compliant. No contravention. Close this finding. "
+                          "The valuation is dated 2022. Whether this is a contravention is for the auditor.")
+    assert removed == 3
+    assert "The valuation is dated 2022." in out and "Whether this is a contravention" in out

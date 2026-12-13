@@ -116,6 +116,9 @@ class DocumentOut(ORM):
     parse_messages: list
     sha256: str
     uploaded_at: dt.datetime
+    extraction_review: str | None = None
+    extraction_reviewed_by: str | None = None
+    extraction_reviewed_at: dt.datetime | None = None
 
 
 class DocumentDetail(DocumentOut):
@@ -125,6 +128,26 @@ class DocumentDetail(DocumentOut):
 
 class ReclassifyIn(BaseModel):
     doc_type: str
+
+
+class ExtractionReviewIn(BaseModel):
+    """accept | correct (give ``figures``, the extracted fields as they should be) | reject."""
+    decision: Literal["accept", "correct", "reject"]
+    figures: dict | None = None
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class ExtractionReviewOut(BaseModel):
+    document_id: int
+    status: str | None
+    parse_method: str | None
+    extraction_method: str | None
+    figures: dict
+    proposed: dict | None
+    control_totals: dict
+    reviewed_by: str | None
+    reviewed_at: dt.datetime | None
+    note: str | None
 
 
 class TransactionOut(ORM):

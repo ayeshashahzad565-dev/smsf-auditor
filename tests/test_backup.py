@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from smsf_auditor import backup as bk
+from smsf_auditor import migrate
 from smsf_auditor.config import get_settings
 
 pytestmark = pytest.mark.skipif(shutil.which("age") is None, reason="age is not installed (CI installs it)")
@@ -87,7 +88,7 @@ def test_round_trip_restores_everything(setup):
     assert not list(src.db.parent.glob(".backup-*"))  # no plaintext working copy left behind
 
     restored = bk.restore_backup(target, archive, key)
-    assert restored["ok"] and restored["revision"] == "0002"
+    assert restored["ok"] and restored["revision"] == migrate.head_revision()
     assert _tables(target.db) == _tables(src.db)  # every table, including the audit log
     src_docs = sorted(p.relative_to(src.storage) for p in src.storage.rglob("*") if p.is_file())
     tgt_docs = sorted(p.relative_to(target.storage) for p in target.storage.rglob("*") if p.is_file())

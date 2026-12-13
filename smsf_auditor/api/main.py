@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import models
+from ..ai import assist
 from ..ai.guardrails import approved_rules
 from ..ai.llm import get_llm
 from ..compliance.rules import RULES
@@ -23,7 +24,7 @@ from ..db import engine, get_db
 from ..documents import ingest as ingest_mod
 from ..documents.classify import DOC_TYPES
 from ..documents.extract import ocr_available
-from ..findings.engine import explain_one, run_audit
+from ..findings.engine import run_audit
 from ..findings.summary import audit_summary
 from ..integrity import evidence_problems
 from ..migrate import ensure_ready
@@ -214,9 +215,14 @@ def correct_financials(audit_id: int, body: s.FinancialsPatch, db: Session = Dep
 
 @app.post("/audits/{audit_id}/run")
 def run_tests(audit_id: int, explain: bool | None = None, db: Session = Depends(get_db), who: str = Depends(actor)):
+    """Run the deterministic tests (committed first), then, if ``explain`` (default
+    ``EXPLAIN_ON_RUN``), let the model rewrite the explanation text of new or changed findings."""
     audit = _audit(db, audit_id)
     _guard_signed(audit)
-    return run_audit(db, audit, actor=who, explain=explain)
+    result = run_audit(db, audit, actor=who)
+    if get_settings().explain_on_run if explain is None else explain:
+        assist.explain_findings(db, audit, actor=who)
+    return result
 
 
 @app.get("/audits/{audit_id}/summary")
@@ -263,7 +269,7 @@ def explain(finding_id: int, db: Session = Depends(get_db), who: str = Depends(a
     if not f:
         raise HTTPException(404, "Finding not found")
     _guard_signed(f.audit)
-    return explain_one(db, f, actor=who)
+    return assist.explain_one(db, f, actor=who)
 
 
 @app.get("/audits/{audit_id}/transactions", response_model=list[s.TransactionOut])
@@ -346,6 +352,10 @@ def sign_off(audit_id: int, body: s.SignOffIn, db: Session = Depends(get_db), wh
         problems.append(f"{len(open_high)} high-severity finding(s) have not been reviewed.")
     if not audit.financials_confirmed:
         problems.append("Extracted financial statement figures have not been confirmed.")
+    held = [d for d in audit.documents if d.extraction_review in ingest_mod.AWAITING_REVIEW]
+    if held:
+        problems.append(f"{len(held)} document(s) have figures read by AI or OCR that the auditor has not yet "
+                        "accepted, corrected or rejected (Documents).")
     broken = evidence_problems(db, audit)
     if broken:
         problems.append(f"{len(broken)} evidence reference(s) are broken (see Integrity); re-run the tests or "
@@ -377,9 +387,10 @@ async def upload(audit_id: int, file: UploadFile = File(...), doc_type: str | No
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, "File too large (25 MB limit).")
     try:
-        return ingest_mod.ingest(db, audit, file.filename or "upload", data, file.content_type, doc_type, actor=who)
+        doc = ingest_mod.ingest(db, audit, file.filename or "upload", data, file.content_type, doc_type, actor=who)
     except ingest_mod.DuplicateDocument as exc:
         raise HTTPException(409, str(exc)) from exc
+    return assist.after_upload(db, audit, doc, actor=who)
 
 
 @app.get("/audits/{audit_id}/documents", response_model=list[s.DocumentOut])
@@ -414,7 +425,35 @@ def reclassify(doc_id: int, body: s.ReclassifyIn, db: Session = Depends(get_db),
     if body.doc_type not in DOC_TYPES:
         raise HTTPException(422, "Unknown doc_type")
     _guard_signed(d.audit)
-    return ingest_mod.reprocess(db, d.audit, d, body.doc_type, actor=who)
+    doc = ingest_mod.reprocess(db, d.audit, d, body.doc_type, actor=who)
+    return assist.after_upload(db, d.audit, doc, actor=who)
+
+
+@app.get("/documents/{doc_id}/extraction-review", response_model=s.ExtractionReviewOut)
+def extraction_review(doc_id: int, db: Session = Depends(get_db)):
+    """Figures read by AI or OCR, as proposed, with the bank statement control totals."""
+    d = db.get(models.Document, doc_id)
+    if not d:
+        raise HTTPException(404, "Document not found")
+    return {"document_id": d.id, "status": d.extraction_review, "parse_method": d.parse_method,
+            "extraction_method": d.extraction_method, "figures": d.extracted or {},
+            "proposed": d.extraction_proposed, "control_totals": ingest_mod.control_totals(d),
+            "reviewed_by": d.extraction_reviewed_by, "reviewed_at": d.extraction_reviewed_at,
+            "note": d.extraction_review_note}
+
+
+@app.post("/documents/{doc_id}/extraction-review", response_model=s.DocumentOut)
+def review_extraction(doc_id: int, body: s.ExtractionReviewIn, db: Session = Depends(get_db),
+                      who: str = Depends(actor)):
+    """Accept, correct or reject figures read by AI or OCR. Recorded in the audit trail."""
+    d = db.get(models.Document, doc_id)
+    if not d:
+        raise HTTPException(404, "Document not found")
+    _guard_signed(d.audit)
+    try:
+        return ingest_mod.review_extraction(db, d.audit, d, body.decision, who, body.figures, body.note)
+    except ingest_mod.ReviewError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.delete("/documents/{doc_id}", status_code=204)
@@ -498,6 +537,9 @@ def seed_demo(db: Session = Depends(get_db), who: str = Depends(actor)):
     fund = create_fund(s.FundIn(**g.FUND, members=[s.MemberIn(**m) for m in g.MEMBERS]), db, who)
     audit = create_audit(s.AuditIn(fund_id=fund.id, financial_year=g.FY), db, who)
     for name, data in g.documents():
-        ingest_mod.ingest(db, audit, name, data, "application/pdf", actor=who)
+        doc = ingest_mod.ingest(db, audit, name, data, "application/pdf", actor=who)
+        assist.after_upload(db, audit, doc, actor=who)
     result = run_audit(db, audit, actor=who)
+    if get_settings().explain_on_run:
+        assist.explain_findings(db, audit, actor=who)
     return {"fund_id": fund.id, "audit_id": audit.id, **result}

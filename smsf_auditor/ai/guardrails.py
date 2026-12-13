@@ -88,6 +88,10 @@ OPINION_PATTERNS = [
     r"\b(we|i) (conclude|certify|opine)\b",
     r"\bthe audit (is|can be) (passed|approved|signed off)\b",
     r"\bmust be reported to the ato\b",
+    # Shorter forms seen from models ("This is compliant." "No contravention.").
+    r"\b(is|are|was|were|remains?) (fully |now |therefore )?compliant\b",
+    r"^\W*no (contraventions?|breach(es)?|issues?|exceptions?)\b",
+    r"\b(close|dismiss|clear|resolve) (this|the) finding\b",
 ]
 _OPINION_RE = re.compile("|".join(OPINION_PATTERNS), re.I)
 REPLACEMENT = "[Removed: conclusions on compliance are for the approved SMSF auditor to form.]"

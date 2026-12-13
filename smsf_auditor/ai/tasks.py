@@ -5,6 +5,7 @@ import json
 import logging
 
 from .guardrails import screen, system_prompt
+from ..findings.templates import template_explanation  # noqa: F401  (re-exported)
 from .llm import LLMClient, LLMError, parse_json
 
 logger = logging.getLogger(__name__)
@@ -83,17 +84,3 @@ def explain_finding(llm: LLMClient, finding: dict, sources: list[dict]) -> tuple
         except LLMError as exc:
             logger.info("LLM explanation unavailable, using template: %s", exc)
     return template_explanation(finding, sources), "template"
-
-
-def template_explanation(finding: dict, sources: list[dict]) -> str:
-    refs = ", ".join(f"[{s['reference']}]" for s in sources[:3])
-    kind = finding.get("kind", "exception")
-    lead = ("The automated test could not find sufficient evidence for this item."
-            if kind == "insufficient_evidence" else "The automated test identified a potential exception.")
-    parts = [lead, finding.get("description", "")]
-    if refs:
-        parts.append(f"Relevant guidance: {refs}.")
-    if finding.get("next_steps"):
-        parts.append("Suggested procedures: " + finding["next_steps"])
-    parts.append("Whether this is a contravention, and its effect on the audit opinion, is for the approved auditor to determine.")
-    return " ".join(p for p in parts if p)
