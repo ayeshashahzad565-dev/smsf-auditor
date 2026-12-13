@@ -9,9 +9,8 @@ BACKUP_DIR="${BACKUP_DIR:-$HOME/SMSF-Auditor-Backups}"
 # The browser reaches the API through the web UI's /api proxy.
 HOST="127.0.0.1"
 API_PORT="${API_PORT:-8000}"
-# UI=web (Next.js, the default) or UI=streamlit (the original prototype UI).
-UI="${UI:-web}"
-if [[ "$UI" == "streamlit" ]]; then UI_PORT="${UI_PORT:-8501}"; else UI_PORT="${UI_PORT:-3000}"; fi
+# The web UI (Next.js). The Streamlit prototype was retired in step 9 of the simplification.
+UI_PORT="${UI_PORT:-3000}"
 # Next.js collects anonymous usage telemetry by default; this app stays local.
 export NEXT_TELEMETRY_DISABLED=1
 RUN_DIR="$ROOT/run"

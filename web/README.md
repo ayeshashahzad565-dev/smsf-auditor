@@ -1,7 +1,7 @@
 # SMSF Audit Assistant: web UI
 
-The Next.js front end for the SMSF Audit Assistant. It replaces the Streamlit prototype
-in `../ui`. All audit logic stays in the FastAPI service: this app only displays results
+The Next.js front end for the SMSF Audit Assistant, and its only UI (the Streamlit
+prototype was retired). It listens on 127.0.0.1 only. All audit logic stays in the FastAPI service: this app only displays results
 and sends the auditor's actions to the API.
 
 ## Run it

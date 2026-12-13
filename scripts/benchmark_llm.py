@@ -5,7 +5,7 @@ Run on the Mac with Ollama started (scripts/mac/start.sh) and the models pulled:
     .venv/bin/python scripts/benchmark_llm.py gemma4:e4b-it-qat gemma4:e2b
 
 It builds the demo fund in a throwaway SQLite database (no real data, nothing written to
-your Postgres), then asks each model to explain every finding and to classify three
+your audit database), then asks each model to explain every finding and to classify three
 documents. Results print as a table and are saved to benchmarks/.
 """
 from __future__ import annotations
@@ -35,7 +35,7 @@ from smsf_auditor.api.main import app  # noqa: E402
 from smsf_auditor.config import get_settings  # noqa: E402
 from smsf_auditor.db import SessionLocal  # noqa: E402
 from smsf_auditor.documents.classify import DOC_TYPES  # noqa: E402
-from smsf_auditor.findings.engine import _payload  # noqa: E402
+from smsf_auditor.findings.templates import finding_payload as _payload  # noqa: E402
 
 
 def demo_material():

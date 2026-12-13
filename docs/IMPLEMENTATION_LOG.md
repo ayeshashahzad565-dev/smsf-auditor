@@ -267,3 +267,30 @@ backup and restore scripts stay in git history at that commit.
   findings, transactions, assets and members from the API; statements agree in the lead
   schedule; exports logged; unknown kind refused; a firm template is used when present.
 - Gate: 125 passed, golden snapshot unchanged; lint and typecheck pass.
+
+## Step 9: Benchmark, Streamlit retired, documentation
+
+- **`scripts/benchmark.py`** (and `scripts/mac/benchmark.sh`), D7: on a throwaway copy of the
+  synthetic fund, times database creation, loading the demo, a test run, the summary, every
+  PDF and Excel export, the integrity check, an encrypted backup and its restore drill, and
+  optionally explanations by a local Ollama model; records the machine and peak memory;
+  saves JSON to `benchmarks/`. `scripts/benchmark_llm.py` fixed for the step 6 move.
+- **Reference run in the cloud container** (x86_64, 4 cores, 15.7 GB; *not* the Mac;
+  3 runs, medians): migrations 0.46 s; demo load (14 documents, 42 tests) 0.15 s; test
+  re-run 0.05 s; PDFs 0.02 to 0.12 s; Excel 0.02 to 0.07 s; integrity check 0.01 s;
+  encrypted backup 0.03 s; restore drill 0.02 s; peak memory 228 MB. Local-model timings
+  were not measured: no Ollama here.
+- **Streamlit retired:** `ui/`, `.streamlit/`, `streamlit` and `plotly` removed; the start
+  script runs only the web UI. Every Streamlit page has a Next.js counterpart (dashboard,
+  engagements, documents, Part A, Part B, anomalies, findings, reports, knowledge, audit
+  trail), and the new features (held figures review, research, Excel exports) exist only in
+  Next.js, so keeping Streamlit would have left a UI that cannot complete an audit. The
+  plan's condition, the Next.js checklist on the Mac, could not be run from here; instead
+  the built UI was run against the API on 127.0.0.1 and the new pages checked in a browser
+  with no console errors. The old UI is recoverable from git (`a1bf06a`).
+  `test_streamlit_binds_loopback` is replaced by `test_no_other_ui_server_remains`.
+- README, `docs/MAC_SETUP.md` (including **Moving from PostgreSQL**, encrypted backups,
+  benchmark, Claude) and `web/README.md` updated.
+- The container's own test PostgreSQL (used to test the copy in step 3) is stopped.
+- Final gate: 125 passed; golden snapshot unchanged since step 1 (file never rewritten);
+  web lint, typecheck and production build pass.

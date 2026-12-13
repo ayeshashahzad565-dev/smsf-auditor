@@ -11,7 +11,5 @@ pymupdf>=1.24
 reportlab>=4.2
 openpyxl>=3.1
 httpx>=0.27
-streamlit>=1.38
-plotly>=5.22
 # Claude, for released regulatory research only (smsf_auditor/ai/claude_gate.py)
 anthropic>=2.20,<3

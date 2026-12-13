@@ -2,7 +2,6 @@
 import ast
 import json
 import re
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -13,7 +12,7 @@ from smsf_auditor.net import LOOPBACK_HOST, is_loopback_url
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNNABLE = [*ROOT.glob("smsf_auditor/**/*.py"), *ROOT.glob("scripts/**/*.sh"), *ROOT.glob("scripts/*.py"),
-            ROOT / "web/package.json", ROOT / "web/next.config.ts", ROOT / ".streamlit/config.toml",
+            ROOT / "web/package.json", ROOT / "web/next.config.ts",
             ROOT / ".env.example"]
 
 
@@ -40,16 +39,18 @@ def test_next_scripts_bind_loopback():
         assert "-H 127.0.0.1" in scripts[name], name
 
 
-def test_streamlit_binds_loopback():
-    cfg = tomllib.loads((ROOT / ".streamlit/config.toml").read_text())
-    assert cfg["server"]["address"] == "127.0.0.1"
+def test_no_other_ui_server_remains():
+    """The Streamlit prototype (port 8501) was retired: the web UI is the only UI server."""
+    assert not (ROOT / ".streamlit").exists() and not (ROOT / "ui").exists()
+    reqs = (ROOT / "requirements.txt").read_text().lower()
+    assert "streamlit" not in reqs and "streamlit" not in (ROOT / "scripts/mac/start.sh").read_text()
 
 
 def test_mac_scripts_bind_every_server_to_host():
     common = (ROOT / "scripts/mac/common.sh").read_text()
     assert re.search(r'^HOST="127\.0\.0\.1"$', common, re.M)
     start = (ROOT / "scripts/mac/start.sh").read_text()
-    assert '--host "$HOST"' in start and '-H "$HOST"' in start and '--server.address "$HOST"' in start
+    assert '--host "$HOST"' in start and '-H "$HOST"' in start
     for port in ('"$API_PORT"', '"$UI_PORT"', "11434"):
         assert re.search(rf'^assert_loopback_only "[^"]+" {re.escape(port)}$', start, re.M), port
 

@@ -35,14 +35,8 @@ statement, investment schedule, valuation, strategy, minutes, invoices), runs th
 through the real extraction pipeline, and runs every test. API docs are at
 <http://localhost:8000/docs>.
 
-The original Streamlit prototype UI still works (`streamlit run ui/app.py`, port 8501)
-while the Next.js UI is confirmed on the Mac; it will then be retired.
-
-With Docker (PostgreSQL, API and the Streamlit prototype UI):
-
-```bash
-docker compose up --build
-```
+Everything runs on this computer and listens on 127.0.0.1 only. The database is one
+SQLite file (`data/smsf_auditor.db`), created and upgraded through Alembic migrations.
 
 Run the tests:
 
@@ -55,8 +49,9 @@ from templates. Set `LLM_PROVIDER=ollama` to use a local model (see `.env.exampl
 
 ### On an Apple Silicon Mac (local AI, on demand)
 
-The Mac runs everything only while you use it: Postgres, a local
-[Ollama](https://github.com/ollama/ollama) model, the API and the UI. Full steps are in
+The Mac runs everything only while you use it: a local
+[Ollama](https://github.com/ollama/ollama) model, the API and the UI, all on 127.0.0.1,
+with the data in one SQLite file. Full steps are in
 [docs/MAC_SETUP.md](docs/MAC_SETUP.md).
 
 ```bash
@@ -71,7 +66,10 @@ scripts/mac/start.sh
 scripts/mac/stop.sh
 ```
 
-`stop.sh` backs up the database and documents before shutting down.
+`stop.sh` makes an encrypted backup (age) before shutting down, once backups are set up
+with `scripts/mac/backup_setup.sh /Volumes/<USB stick>` (the private key never stays on the
+Mac). Moving from the earlier PostgreSQL setup: see
+[docs/MAC_SETUP.md](docs/MAC_SETUP.md#moving-from-postgresql).
 
 ## What it does: the six modules
 
@@ -119,16 +117,28 @@ clean items produce no false positives.
 | Layer | Used for | Never used for |
 |---|---|---|
 | **Python (deterministic)** | All calculations, reconciliations, thresholds, rule outcomes, severity, ACR screening | — |
-| **LLM** (local Ollama model; Gemini / Groq for synthetic funds only; offline) | Classifying ambiguous documents; extracting fields from layouts the parsers don't know; explaining findings in plain English | Deciding outcomes, severity or opinions |
+| **Local model** (Ollama on this Mac, or offline) | Suggesting a type for a document the rules cannot place; proposing figures from layouts the parsers don't know (held until the auditor accepts them); explaining findings in plain English | Deciding outcomes, severity or opinions; any figure the tests use before the auditor accepts it |
+| **Claude** (off by default; regulatory research only) | Answering general questions about the law and published guidance, with the bundled corpus; summarising published regulatory text | Anything to do with a fund: no documents, figures, findings, names, or "anonymised" versions of them |
 | **RAG** | Attaching the provision a rule tested, plus the ATO guidance linked to it; free-text search | Deciding what the law is (the auditor reads the source) |
 
 Guardrails:
 * The system prompt forbids conclusions. A post-filter (`ai/guardrails.py`) removes any
   sentence that reads as an opinion ("the fund is compliant", "unqualified opinion", ...).
-* LLM-extracted documents are marked `parse_method=llm` and the UI asks for figures to be checked.
-* Funds are tagged `synthetic` or `client`. **Client document text only ever reaches a
-  local model**: Ollama at a loopback, private or Tailscale address. Cloud providers are
-  replaced by the offline templates for client funds, whatever the configuration says.
+* **The audit engine has no AI.** Tests, findings, severity and ACR screening are computed
+  and saved first; the AI service (`ai/assist.py`) runs afterwards and can only write
+  explanation text. A test fails if the engine imports the AI package.
+* **Figures read by AI or by OCR are held** until the auditor accepts, corrects or rejects
+  them (Documents page). Held figures are not used by the tests, and sign-off is refused
+  while any remain. Bank statements can be accepted in bulk only when their control totals
+  agree.
+* **Fund data only ever reaches the local model** (Ollama at 127.0.0.1), for client and
+  synthetic funds alike. New funds are always client data; only the demo generator makes
+  synthetic funds.
+* **Claude** (`ai/claude_gate.py`, the only code that can reach it) is off until the firm
+  enables it, names a model and sets a monthly token limit. Each request is previewed,
+  released by the auditor, screened on the Mac for anything that looks like client
+  information (refused, never redacted), limited in tokens and spend, and recorded in an
+  append-only disclosure log.
 * Firm rules for the AI, reviewed by the registered SMSF auditor, live in
   `knowledge/firm/approved_rules.md`. They are added to every AI prompt once its
   `status` is `approved`; `GET /health` shows the version in use. The code guardrails
@@ -141,21 +151,24 @@ Guardrails:
   This is because keyword search over a finding's wording surfaced plausible-looking but
   irrelevant passages.
 
-## Technology stack, and what I'd change
+## Technology stack
 
-The stack you proposed works, and this build uses most of it. My recommendations:
+Simplified in December 2026 (see [docs/IMPLEMENTATION_LOG.md](docs/IMPLEMENTATION_LOG.md)):
+one machine, one database file, nothing listening beyond 127.0.0.1.
 
-| Area | Proposed | Used here | Recommendation |
-|---|---|---|---|
-| Backend | FastAPI | FastAPI | Keep. |
-| Frontend | Streamlit | **Next.js** (Streamlit kept as the prototype) | Moved to Next.js for fast page loads and fine-grained state. It talks only to the FastAPI service, through a typed client generated from the API schema. See [web/README.md](web/README.md). |
-| Database | PostgreSQL | PostgreSQL (SQLite for local dev) | Keep. Add **Alembic** migrations before real data (the MVP uses `create_all`). |
-| AI | Gemini / Groq | Both, via plain HTTPS, plus offline mode | **Free tiers are for synthetic data only.** Google's free Gemini tier may use content to improve its products. For client data use a paid/enterprise tier with no training on inputs and Australian data residency where possible (e.g. Vertex AI in `australia-southeast1`), and assess cross-border disclosure under APP 8 of the Privacy Act 1988. Groq processes in the US. |
-| Extraction | PyMuPDF + OCR | PyMuPDF + Tesseract (via PyMuPDF) | Fine for typed PDFs. For scanned tables at volume, consider **AWS Textract or Google Document AI** (both available in Sydney regions). |
-| Calculations | Pandas | Pandas | Keep. Amounts are `NUMERIC(14,2)` in the database. |
-| RAG | ChromaDB | **BM25 by default**, ChromaDB optional (`RAG_BACKEND=chroma`) | Legal retrieval depends on exact tokens ("s66", "13.18AA") that keyword ranking handles well, and the corpus is small. For vectors, consider **pgvector** in the same PostgreSQL: one fewer service, and backups and access control are shared with audit data. |
-| Reporting | ReportLab | ReportLab | Keep. |
-| Deployment | Docker | Dockerfile + compose (Postgres, API, UI) | Add a reverse proxy with TLS, OIDC auth, encrypted storage for uploads, and backups. |
+| Area | Used here | Notes |
+|---|---|---|
+| Backend | FastAPI (Uvicorn on 127.0.0.1:8000) | Deterministic audit engine; AI service called after it. |
+| Frontend | Next.js on 127.0.0.1:3000 | Talks only to the API through a typed client generated from its schema. See [web/README.md](web/README.md). The Streamlit prototype was retired. |
+| Database | SQLite (WAL, foreign keys enforced) with Alembic migrations | The audit trail and the AI disclosure log are append-only (database triggers). PostgreSQL was removed; `scripts/migrate_postgres_to_sqlite.py` copies existing data with checksums. |
+| Backups | age-encrypted archives, tested restore | Private key on removable media only; automated backups start only after a test restore. |
+| Local AI | Ollama | Fund data never leaves the Mac. |
+| Claude | Anthropic SDK, behind `claude_gate` | Released regulatory research only; model and limits set by the firm. Gemini and Groq were removed. |
+| Extraction | PyMuPDF + Tesseract (via PyMuPDF) | OCR figures are held for review. |
+| Calculations | Pandas | Amounts are `NUMERIC(14,2)` in the database. |
+| Retrieval | BM25 (no dependencies) | Legal retrieval depends on exact tokens ("s66", "13.18AA"). ChromaDB was removed. |
+| Reporting | ReportLab (PDF), OpenPyXL (Excel) | Working papers, findings register and financial schedules in Excel; firm templates used if present (`templates/excel/`). |
+| Deployment | Shell scripts on the Mac (`scripts/mac/`) | Docker was removed. |
 
 ## Regulatory design
 
@@ -182,10 +195,11 @@ GS 009) through the Knowledge Base page or `POST /knowledge/documents`.
 This is an MVP built and tested on synthetic data. Before any real records:
 
 - [ ] Authentication (OIDC/SSO) and role-based access. Today the `X-User` header only *names* the actor.
-- [ ] Encryption at rest for uploads and database; TLS everywhere.
+- [ ] Encryption at rest: FileVault on the Mac (checked by `setup.sh`); backups are age-encrypted.
 - [ ] A privacy impact assessment (Privacy Act 1988, APPs); data retention matching s35AE/s103 periods.
 - [x] Local-only AI for client data (Ollama on the Mac).
-- [ ] Alembic migrations, backups, monitoring.
+- [x] Alembic migrations, integrity checks, encrypted backups with a tested restore.
+- [ ] Employer authorisation before enabling Claude, and the firm's choice of model and limits.
 - [ ] A qualified SMSF auditor to review every rule and threshold against current law and GS 009.
 - [ ] Testing on real document layouts. The deterministic parsers are tuned to common layouts; real bank and broker statements vary widely.
 
@@ -198,19 +212,25 @@ smsf_auditor/
   financial/      categorise.py (transactions, related parties), reconcile.py (Part A)
   compliance/     reference.py (thresholds), rules.py (Part B), acr.py (screening)
   anomaly/        detect.py
-  findings/       engine.py (run tests, findings, citations, explanations), summary.py
-  ai/             llm.py (Ollama/Gemini/Groq/offline), tasks.py, guardrails.py (+ approved firm rules)
-  rag/            knowledge.py (BM25 + optional Chroma)
+  findings/       engine.py (run tests, findings, citations), templates.py, summary.py
+  ai/             llm.py (Ollama/offline), assist.py (after the engine), tasks.py, guardrails.py,
+                  claude_gate.py (the only way to Claude)
+  rag/            knowledge.py (BM25)
   workpapers/     generator.py
-  reporting/      pdf.py
+  reporting/      pdf.py, excel.py
+  migrations/     Alembic migrations (0001 baseline ... 0004 disclosure log)
+  db.py, migrate.py, integrity.py, backup.py, storage.py, net.py
   synthetic/      generator.py (fictional fund + PDFs with planted issues)
 knowledge/        retrieval summaries of SISA, SISR, standards, ATO guidance
   firm/           approved_rules.md: the auditor-reviewed rules added to AI prompts
-scripts/mac/      setup, start, stop, backup, restore for an Apple Silicon Mac
-scripts/          benchmark_llm.py: compare local models on the synthetic fund
+scripts/mac/      setup, start, stop, backups (setup, schedule, restore drill), benchmark,
+                  check_postgres (read-only check before moving off PostgreSQL)
+scripts/          benchmark.py (whole app), benchmark_llm.py (local models),
+                  migrate_postgres_to_sqlite.py
+templates/excel/  the firm's Excel templates, if any
 web/              Next.js UI (App Router, TanStack Query, typed API client)
-ui/               Streamlit prototype UI (to be retired)
-tests/            47 tests, including end-to-end, fake-LLM and local-only paths
+tests/            end-to-end, golden snapshot, database, backup, AI separation, Claude gate
+                  and Excel tests
 ```
 
 ## Suggested next phases
