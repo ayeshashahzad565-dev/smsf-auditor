@@ -7,12 +7,9 @@ DB_NAME="${DB_NAME:-smsf_auditor}"
 OLLAMA_MODEL="${OLLAMA_MODEL:-gemma4:e4b-it-qat}"
 # Keep backups off the Mac's own disk where possible: an encrypted external drive is best.
 BACKUP_DIR="${BACKUP_DIR:-$HOME/SMSF-Auditor-Backups}"
-# 127.0.0.1 = this Mac only. Use 0.0.0.0 only on a private network (e.g. Tailscale),
-# and only once logins are in place (roadmap Phase 4): until then anyone who can reach
-# the port can use the app.
-# BIND applies to the web UI only. The API always listens on 127.0.0.1: the browser
-# reaches it through the UI's /api proxy, so it never needs to be exposed.
-BIND="${BIND:-127.0.0.1}"
+# Every service listens on 127.0.0.1 only: this is a single-user app on this Mac.
+# The browser reaches the API through the web UI's /api proxy.
+HOST="127.0.0.1"
 API_PORT="${API_PORT:-8000}"
 # UI=web (Next.js, the default) or UI=streamlit (the original prototype UI).
 UI="${UI:-web}"
@@ -56,5 +53,15 @@ build_web() {
         -newer "$stamp" -print -quit 2>/dev/null)" ]]; then
     say "Building the web UI (about a minute, only after changes)"
     (cd "$web" && npm run build >>"$LOG_DIR/web-build.log" 2>&1) || die "Web UI build failed; see $LOG_DIR/web-build.log"
+  fi
+}
+
+# assert_loopback_only <name> <port>: fail when anything listens on <port> beyond this Mac.
+assert_loopback_only() {
+  local name="$1" port="$2" addrs
+  addrs="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {print $9}' | sed 's/:[0-9]*$//' | sort -u)"
+  [[ -n "$addrs" ]] || return 0
+  if grep -qvE '^(127\.0\.0\.1|\[::1\]|localhost)$' <<<"$addrs"; then
+    die "$name is listening beyond this Mac on port $port ($(tr '\n' ' ' <<<"$addrs")). Stop it with scripts/mac/stop.sh. For Ollama, unset OLLAMA_HOST."
   fi
 }

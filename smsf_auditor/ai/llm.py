@@ -5,24 +5,20 @@ no network calls; with it the system still runs end to end, and findings are exp
 from deterministic templates instead of generated text.
 
 Data protection (local only): ``get_llm("client")`` returns a model only when it runs on
-this machine or the firm's private network (Ollama at a loopback, private or Tailscale
-address). Cloud providers (Gemini, Groq) are used for synthetic funds only; for a client
+this Mac (Ollama at a loopback address). Cloud providers (Gemini, Groq) are used for synthetic funds only; for a client
 fund they are replaced by the offline client, whatever the configuration says.
 """
 from __future__ import annotations
 
-import ipaddress
 import json
 import logging
 import re
-import socket
-from functools import lru_cache
 from typing import Protocol
-from urllib.parse import urlparse
 
 import httpx
 
 from ..config import get_settings
+from ..net import is_loopback_url
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +92,7 @@ class GroqClient:
 
 
 class OllamaClient:
-    """A model served by Ollama on this machine or the private network (native /api/chat)."""
+    """A model served by Ollama on this Mac (native /api/chat, loopback only)."""
 
     available = True
     local = True
@@ -119,40 +115,18 @@ class OllamaClient:
             raise LLMError(f"Ollama request failed ({self.base_url}, model {self.model}): {exc}") from exc
 
 
-# Tailscale hands out addresses from the carrier-grade NAT range.
-_TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
-
-
-def _is_private_ip(ip: str) -> bool:
-    addr = ipaddress.ip_address(ip)
-    return addr.is_loopback or addr.is_private or addr.is_link_local or addr in _TAILSCALE
-
-
-@lru_cache(maxsize=32)
-def is_private_endpoint(url: str) -> bool:
-    """True when ``url`` points at this machine or a private network, never the internet."""
-    host = (urlparse(url).hostname or "").lower()
-    if not host:
-        return False
-    if host == "localhost" or host.endswith((".local", ".ts.net")):
-        return True
-    try:
-        return _is_private_ip(host)
-    except ValueError:
-        pass
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except OSError:
-        return False
-    return bool(infos) and all(_is_private_ip(info[4][0]) for info in infos)
+def is_local_endpoint(url: str) -> bool:
+    """True only when ``url`` points at this Mac (loopback). Other machines on the network,
+    including Tailscale and ``.local`` names, are refused."""
+    return is_loopback_url(url)
 
 
 def get_llm(data_classification: str = "synthetic") -> LLMClient:
     s = get_settings()
     provider = s.llm_provider.lower()
     if provider == "ollama":
-        if not is_private_endpoint(s.ollama_base_url):
-            logger.warning("OLLAMA_BASE_URL=%s is not a local or private address; running offline.",
+        if not is_local_endpoint(s.ollama_base_url):
+            logger.warning("OLLAMA_BASE_URL=%s is not a loopback address on this Mac; running offline.",
                            s.ollama_base_url)
             return OfflineClient()
         return OllamaClient(s.ollama_base_url, s.ollama_model, s.llm_timeout_seconds, s.ollama_keep_alive)

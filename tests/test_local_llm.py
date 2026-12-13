@@ -1,4 +1,4 @@
-"""Local-only AI: the Ollama client, the private-address check, approved firm rules,
+"""Local-only AI: the Ollama client, the loopback-address check, approved firm rules,
 parallel and on-demand explanations. No network: HTTP calls are faked."""
 import json
 
@@ -7,7 +7,7 @@ import pytest
 
 from smsf_auditor import models
 from smsf_auditor.ai import guardrails, llm as llm_mod
-from smsf_auditor.ai.llm import OfflineClient, OllamaClient, get_llm, is_private_endpoint
+from smsf_auditor.ai.llm import OfflineClient, OllamaClient, get_llm, is_local_endpoint
 from smsf_auditor.config import get_settings
 from smsf_auditor.db import SessionLocal
 from smsf_auditor.findings import engine
@@ -16,20 +16,21 @@ from smsf_auditor.findings import engine
 @pytest.mark.parametrize("url,expected", [
     ("http://localhost:11434", True),
     ("http://127.0.0.1:11434", True),
-    ("http://192.168.1.20:11434", True),
-    ("http://10.0.0.5:11434", True),
-    ("http://100.101.102.103:11434", True),   # Tailscale
-    ("http://macbook.local:11434", True),
-    ("http://macbook.tail1234.ts.net:11434", True),
+    ("http://[::1]:11434", True),
+    # Other machines are refused, even on a private network: everything runs on this Mac.
+    ("http://192.168.1.20:11434", False),
+    ("http://10.0.0.5:11434", False),
+    ("http://100.101.102.103:11434", False),   # Tailscale
+    ("http://macbook.local:11434", False),
+    ("http://macbook.tail1234.ts.net:11434", False),
     ("http://8.8.8.8:11434", False),
     ("https://api.groq.com", False),
     ("not a url", False),
 ])
-def test_private_endpoint(url, expected, monkeypatch):
-    # Name lookups are faked so the test does not depend on DNS.
-    monkeypatch.setattr(llm_mod.socket, "getaddrinfo", lambda host, port: [(0, 0, 0, "", ("93.184.216.34", 0))])
-    is_private_endpoint.cache_clear()
-    assert is_private_endpoint(url) is expected
+def test_local_endpoint(url, expected, monkeypatch):
+    # No name lookups are made: a name that resolved to 127.0.0.1 would still be refused.
+    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: [(0, 0, 0, "", ("127.0.0.1", 0))])
+    assert is_local_endpoint(url) is expected
 
 
 def test_ollama_serves_client_data_only_when_local(monkeypatch):
@@ -39,7 +40,6 @@ def test_ollama_serves_client_data_only_when_local(monkeypatch):
     client_llm = get_llm("client")
     assert isinstance(client_llm, OllamaClient) and client_llm.name == f"ollama:{s.ollama_model}"
     monkeypatch.setattr(s, "ollama_base_url", "http://8.8.8.8:11434")
-    is_private_endpoint.cache_clear()
     assert isinstance(get_llm("client"), OfflineClient)
     assert isinstance(get_llm("synthetic"), OfflineClient)
 

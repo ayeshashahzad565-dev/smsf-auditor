@@ -37,3 +37,24 @@ backup and restore scripts stay in git history at that commit.
   timestamps and storage paths are removed. The snapshot is identical across runs.
 - Added `tests/test_golden.py`, which rebuilds the snapshot in a subprocess and compares it.
 - Gate: 48 passed (47 existing + golden).
+
+## Step 2 · Localhost only
+
+- `smsf_auditor/net.py`: one loopback check (`localhost`, 127.0.0.0/8, ::1). No DNS
+  lookups, so a name cannot be pointed somewhere else.
+- `python -m smsf_auditor.api` now binds 127.0.0.1 (was 0.0.0.0). `next dev` and
+  `next start` bind 127.0.0.1 (`-H 127.0.0.1` in `web/package.json`). Streamlit binds
+  127.0.0.1 in `.streamlit/config.toml`, so even a bare `streamlit run` stays local.
+- Mac scripts: `BIND` removed; every server uses `HOST=127.0.0.1`. After start-up,
+  `assert_loopback_only` checks with `lsof` that the API, the UI and Ollama listen on this
+  Mac only, and stops with a message otherwise (for example when `OLLAMA_HOST=0.0.0.0`).
+- The AI router accepts Ollama only at a loopback address. LAN, Tailscale, `.local` and
+  `.ts.net` addresses are now refused (the client runs offline). `test_private_endpoint`
+  became `test_local_endpoint`, expecting those addresses to be refused: stricter, same
+  structure.
+- Removed `Dockerfile`, `docker-compose.yml` and `.dockerignore` (PostgreSQL container,
+  0.0.0.0 binds). Recoverable from git history at `a1bf06a`.
+- New `tests/test_localhost.py` (10 tests): no `0.0.0.0` in any runnable file, the API
+  entry point, Next.js scripts, Streamlit config and Mac scripts bind 127.0.0.1, and
+  non-loopback Ollama URLs run offline.
+- Gate: 59 passed, golden snapshot unchanged; web lint, typecheck and build pass.

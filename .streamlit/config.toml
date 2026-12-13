@@ -7,6 +7,8 @@ textColor = "#efefef"
 font = "sans serif"
 
 [server]
+# This Mac only.
+address = "127.0.0.1"
 maxUploadSize = 25
 
 [browser]

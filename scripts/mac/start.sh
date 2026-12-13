@@ -27,15 +27,15 @@ start_bg() {  # start_bg <name> <command...>
 [[ "$UI" == "streamlit" ]] || build_web
 
 say "Starting the API and the UI"
-start_bg api .venv/bin/uvicorn smsf_auditor.api.main:app --host 127.0.0.1 --port "$API_PORT"
+start_bg api .venv/bin/uvicorn smsf_auditor.api.main:app --host "$HOST" --port "$API_PORT"
 wait_for "The API" 60 curl -sf "http://127.0.0.1:$API_PORT/health"
 export API_URL="http://127.0.0.1:$API_PORT"
 if [[ "$UI" == "streamlit" ]]; then
   start_bg ui .venv/bin/streamlit run ui/app.py \
-    --server.address "$BIND" --server.port "$UI_PORT" --server.headless true
+    --server.address "$HOST" --server.port "$UI_PORT" --server.headless true
   wait_for "The UI" 60 curl -sf "http://127.0.0.1:$UI_PORT/_stcore/health"
 else
-  start_bg ui "$ROOT/web/node_modules/.bin/next" start "$ROOT/web" -H "$BIND" -p "$UI_PORT"
+  start_bg ui "$ROOT/web/node_modules/.bin/next" start "$ROOT/web" -H "$HOST" -p "$UI_PORT"
   wait_for "The UI" 60 curl -sf "http://127.0.0.1:$UI_PORT/api/health"
 fi
 
@@ -49,7 +49,10 @@ print("  Firm AI rules:", r["status"], "v" + str(r["version"]), "" if r["in_prom
 echo "  Free disk space: $(df -h "$ROOT" | awk 'NR==2 {print $4}')"
 last=$(ls -t "$BACKUP_DIR"/db-*.dump 2>/dev/null | head -1 || true)
 echo "  Last backup: ${last:-none yet}"
-[[ "$BIND" == "127.0.0.1" ]] || warn "The app is reachable from the network on $BIND. There are no logins yet."
+assert_loopback_only "The API" "$API_PORT"
+assert_loopback_only "The UI" "$UI_PORT"
+assert_loopback_only "Ollama" 11434
+echo "  Network: API, UI and Ollama listen on this Mac only (127.0.0.1)"
 
 say "Ready: http://localhost:$UI_PORT"
 open "http://localhost:$UI_PORT" 2>/dev/null || true
